@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Civics Quest — a gamified study adventure for Florida middle-school civics. Earn XP, build streaks, and conquer all 40 benchmarks.">
+  <title>Civics Quest · American Civics Study Game</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <canvas id="confetti" aria-hidden="true"></canvas>
+
+  <header class="topbar">
+    <button class="brand" id="brand-home" type="button" aria-label="Go home">
+      <span class="brand-mascot" aria-hidden="true">🦅</span>
+      <span class="brand-text">Civics&nbsp;Quest</span>
+    </button>
+    <nav class="tabs" aria-label="Game modes">
+      <button class="tab" type="button" data-view="home">🏠<span>Home</span></button>
+      <button class="tab" type="button" data-view="topics">📚<span>Topics</span></button>
+      <button class="tab" type="button" data-view="flashcards">🃏<span>Cards</span></button>
+      <button class="tab" type="button" data-view="match">🧩<span>Match</span></button>
+      <button class="tab" type="button" data-view="quiz">⚡<span>Quiz</span></button>
+      <button class="tab" type="button" data-view="boss">👑<span>Boss</span></button>
+    </nav>
+    <div class="hud">
+      <div class="hud-pill" id="hud-level" title="Level">
+        <span aria-hidden="true">🎖️</span><span id="hud-level-text">Lv 1</span>
+      </div>
+      <div class="hud-pill" id="hud-streak" title="Daily streak">
+        <span aria-hidden="true">🔥</span><span id="hud-streak-text">0</span>
+      </div>
+      <button class="hud-pill hud-btn" id="sound-toggle" type="button" aria-pressed="true" title="Toggle sound">
+        <span id="sound-icon" aria-hidden="true">🔊</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="xpbar-wrap" aria-hidden="true">
+    <div class="xpbar" id="xpbar"></div>
+  </div>
+
+  <main id="app" tabindex="-1">
+    <noscript>
+      <p class="noscript">Civics Quest needs JavaScript to play. Meanwhile, you can
+      <a href="https://civics360.org/civics-topic-areas/">browse the original readings on Civics360</a>.</p>
+    </noscript>
+  </main>
+
+  <footer class="footer">
+    <p>Built from <a href="https://civics360.org/civics-topic-areas/" target="_blank" rel="noopener">Civics360</a> study materials for Florida middle-school civics (SS.7.CG standards). Practice summaries, vocabulary, and questions are study aids — always confirm coverage with your teacher's review sheet.</p>
+  </footer>
+
+  <div id="toast-region" aria-live="polite"></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
