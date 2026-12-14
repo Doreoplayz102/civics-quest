@@ -1115,10 +1115,13 @@ const MEGL_AVATARS = ['🦅', '🗽', '⚖️', '🏛️', '⭐', '🇺🇸', '�
 const MEGL_NAME_ROOTS = ['EagleFan', 'LibertyKid', 'JusticeJr', 'PreamblePro', 'CivicStar', 'BallotBoss', 'CourtKid', 'FreedomFan', 'AmendKid'];
 
 let meglEl = null;
-let meglPhaseState = 'idle';   // idle | searching | waiting | chatting | ended
+let meglPhaseState = 'idle';   // idle | searching | waiting | chatting | ended | error
 let meglPeer = null, meglLobby = null, meglSession = null;
 let meglRetryId = null, meglUiTimer = null;
-let meglStatus = '', meglStartTs = 0, meglEndMsg = '';
+let meglStatus = '', meglStartTs = 0, meglEndMsg = '', meglAttempts = 0, meglDialFails = 0;
+let meglMaxAttempts = 6;       // overridable for tests
+let meglDialTimeout = 6000;    // ms to wait for the waiter's 'ready'
+let meglBusyDelay = 3000;      // base delay between busy-polls
 let meglChat = [];
 let meglQuiz = null;
 let meglTypingSent = 0, meglTypingOff = null;
@@ -1152,6 +1155,7 @@ function meglRender() {
   if (meglPhaseState === 'idle') meglRenderIdle();
   else if (meglPhaseState === 'searching' || meglPhaseState === 'waiting') meglRenderSearching();
   else if (meglPhaseState === 'chatting') meglRenderChat();
+  else if (meglPhaseState === 'error') meglRenderError();
   else meglRenderEnded();
   if (meglPhaseState === 'chatting') {
     const inp = $('#megl-input');
@@ -1232,6 +1236,16 @@ function meglRenderEnded() {
       el('button', { class: 'btn gold', onclick: () => { meglPhaseState = 'idle'; meglRender(); } }, '🔍 Find another buddy'))));
 }
 
+function meglRenderError() {
+  meglEl.append(el('div', { class: 'card result-card' },
+    el('span', { class: 'result-emoji' }, '📡'),
+    el('h2', null, 'Matchmaking unavailable'),
+    el('p', { style: 'color:var(--muted);font-weight:600;max-width:34rem;margin:8px auto' }, meglEndMsg),
+    el('div', { class: 'result-actions' },
+      el('button', { class: 'btn gold', onclick: () => { meglBegin(); } }, '🔄 Try again'),
+      el('button', { class: 'btn ghost', onclick: () => { meglPhaseState = 'idle'; meglRender(); } }, 'Back'))));
+}
+
 /* ---------------- networking ---------------- */
 function meglBegin() {
   if (typeof Peer === 'undefined') {
@@ -1246,26 +1260,49 @@ function meglBegin() {
   meglChat = []; meglQuiz = null;
   meglStatus = 'Connecting to matchmaking…';
   meglStartTs = Date.now();
+  meglAttempts = 0;
   meglPhaseState = 'searching';
   meglRender();
-  meglPeer = new Peer(MEGL_OPTS());
-  meglPeer.on('open', () => { if (meglPhaseState === 'searching') meglAttemptClaim(); });
-  meglPeer.on('error', e => {
-    if (meglPhaseState !== 'searching') return;
-    if (e.type === 'peer-unavailable') meglRetry('They just got matched — keep looking…');
-    else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) meglRetry('Network hiccup — retrying…');
-  });
-  meglPeer.on('disconnected', () => { if (meglPeer) { try { meglPeer.reconnect(); } catch {} } });
+  meglAttemptClaim();
 }
 
+/* Map PeerJS error types to plain-English status messages */
+function meglErrMessage(type) {
+  switch (type) {
+    case 'network':
+    case 'socket-error':
+    case 'socket-closed':
+      return "Can't reach the matchmaking service (network) — retrying…";
+    case 'server-error':
+      return 'Matchmaking service trouble (server) — retrying…';
+    case 'peer-unavailable':
+      return 'They just got matched — keep looking…';
+    case 'browser-incompatible':
+      return 'This browser cannot run matchmaking (WebRTC missing).';
+    default:
+      return `Matchmaking hiccup (${type || 'unknown'}) — retrying…`;
+  }
+}
+
+/*
+  Claim-first flow: try to grab the lobby slot directly. Success = you are the
+  waiter (only ONE signaling connection needed). If the slot is taken, tear the
+  claim peer down and open a random-id peer to dial the holder instead.
+  Attempts are capped with a growing delay so a blocked/down service can never
+  cause an endless retry loop.
+*/
 function meglAttemptClaim() {
-  if (meglPhaseState !== 'searching' || !meglPeer) return;
-  meglStatus = 'Checking the queue…';
+  if (meglPhaseState !== 'searching') return;
+  meglStatus = meglAttempts === 0
+    ? 'Checking the queue…'
+    : `Reconnecting… (attempt ${meglAttempts}/${meglMaxAttempts})`;
   meglUpdateStatus();
-  if (meglLobby) { try { meglLobby.destroy(); } catch {} meglLobby = null; }
+
+  meglTeardownPeers();
   let settled = false;
   const lp = new Peer(LOBBY_ID, MEGL_OPTS());
   meglLobby = lp;
+  meglPeer = lp;
   lp.on('open', () => {
     if (meglPhaseState !== 'searching' || meglLobby !== lp) { try { lp.destroy(); } catch {} return; }
     settled = true;
@@ -1276,27 +1313,48 @@ function meglAttemptClaim() {
   lp.on('error', err => {
     if (settled) return;
     settled = true;
-    if (meglLobby === lp) { try { lp.destroy(); } catch {} meglLobby = null; }
-    if (err && err.type === 'unavailable-id' && meglPhaseState === 'searching') meglDialWaiter();
-    else if (meglPhaseState === 'searching') meglRetry('Matchmaking hiccup — retrying…');
+    if (meglLobby === lp) { meglLobby = null; }
+    if (meglPeer === lp) { meglPeer = null; }
+    try { lp.destroy(); } catch {}
+    if (err && err.type === 'unavailable-id' && meglPhaseState === 'searching') {
+      meglDialFlow();
+    } else if (meglPhaseState === 'searching') {
+      meglServiceFail(meglErrMessage(err && err.type));
+    }
   });
   lp.on('disconnected', () => { try { lp.reconnect(); } catch {} });
   lp.on('connection', conn => meglOnIncoming(conn));
 }
 
+/* Slot was taken: create a fresh random-id peer and dial the holder */
+function meglDialFlow() {
+  if (meglPhaseState !== 'searching') return;
+  meglStatus = 'Someone is waiting — connecting…';
+  meglUpdateStatus();
+  meglTeardownPeers();
+  meglPeer = new Peer(MEGL_OPTS());
+  meglPeer.on('open', () => { if (meglPhaseState === 'searching') meglDialWaiter(); });
+  meglPeer.on('error', e => {
+    if (meglPhaseState !== 'searching') return;
+    meglServiceFail(meglErrMessage(e.type));
+  });
+  meglPeer.on('disconnected', () => { if (meglPeer) { try { meglPeer.reconnect(); } catch {} } });
+}
+
 function meglDialWaiter() {
   if (meglPhaseState !== 'searching' || !meglPeer) return;
-  meglStatus = 'Someone is waiting — connecting…';
+  meglStatus = 'Connecting to the waiting buddy…';
   meglUpdateStatus();
   let done = false;
   const conn = meglPeer.connect(LOBBY_ID, { reliable: true });
-  const failTimer = setTimeout(() => fail('Connection too slow — retrying…'), 9000);
-  const fail = msg => {
+  const failTimer = setTimeout(() => fail('Connection too slow — retrying…', 'dial'), meglDialTimeout);
+  const fail = (msg, kind) => {
     if (done || meglPhaseState !== 'searching') return;
     done = true;
     clearTimeout(failTimer);
     try { conn.close(); } catch {}
-    meglRetry(msg);
+    if (kind === 'busy') meglBusyRetry(msg);
+    else meglDialFail(msg);
   };
   conn.on('data', d => {
     if (done) return;
@@ -1307,11 +1365,19 @@ function meglDialWaiter() {
       clearTimeout(failTimer);
       meglStartSession(conn, 'guest', { name: String(d.name || 'Study buddy').slice(0, 20), level: +d.level || null, avatar: d.avatar });
     } else if (d && d.t === 'busy') {
-      fail('Queue busy — retrying…');
+      fail('Queue busy — retrying…', 'busy');
     }
   });
-  conn.on('close', () => fail('They just got matched — keep looking…'));
-  conn.on('error', () => fail('Connection hiccup — retrying…'));
+  conn.on('close', () => fail('They just got matched — keep looking…', 'dial'));
+  conn.on('error', () => fail('Connection hiccup — retrying…', 'dial'));
+}
+
+function meglGiveUp() {
+  meglCleanup();
+  meglPhaseState = 'error';
+  meglEndMsg = "Couldn't reach the matchmaking service. It may be temporarily down — or blocked on your network (some school and work Wi-Fi filters block it). You can try again in a few minutes!";
+  meglRender();
+  beep('wrong');
 }
 
 function meglOnIncoming(conn) {
@@ -1357,6 +1423,8 @@ function meglStartSession(conn, role, buddy) {
   conn.on('close', () => { if (meglPhaseState === 'chatting') meglEnded('Your buddy disconnected.'); });
   conn.on('error', () => { if (meglPhaseState === 'chatting') meglEnded('Connection problem.'); });
   meglSession.hb = setInterval(() => { try { conn.send({ t: 'ping' }); } catch {} }, 5000);
+  meglAttempts = 0;
+  meglDialFails = 0;
   meglPhaseState = 'chatting';
   meglChat.push({ who: 'sys', text: `Matched with ${meglSession.buddy.name}! Say hi 👋 and try 🎲 Quiz them.` });
   meglRender();
@@ -1514,6 +1582,11 @@ function meglQuizCard() {
 }
 
 /* ---------------- teardown ---------------- */
+function meglTeardownPeers() {
+  if (meglLobby) { try { meglLobby.destroy(); } catch {} meglLobby = null; }
+  if (meglPeer) { try { meglPeer.destroy(); } catch {} meglPeer = null; }
+}
+
 function meglCleanup() {
   clearInterval(meglUiTimer);
   clearTimeout(meglRetryId);
@@ -1523,17 +1596,51 @@ function meglCleanup() {
     try { meglSession.conn.close(); } catch {}
     meglSession = null;
   }
-  if (meglLobby) { try { meglLobby.destroy(); } catch {} meglLobby = null; }
-  if (meglPeer) { try { meglPeer.destroy(); } catch {} meglPeer = null; }
+  meglTeardownPeers();
   meglQuiz = null;
 }
 
 function meglRetry(msg, delay) {
   if (meglPhaseState !== 'searching') return;
-  meglStatus = msg || 'Searching…';
+  meglStatus = `${msg || 'Searching…'} (attempt ${meglAttempts}/${meglMaxAttempts})`;
   meglUpdateStatus();
   clearTimeout(meglRetryId);
-  meglRetryId = setTimeout(meglAttemptClaim, delay || 2000 + Math.random() * 2000);
+  // growing delay so a down/blocked service is never hammered in a tight loop
+  const wait = Math.min(1500 * meglAttempts, 7000) + Math.random() * 1000;
+  meglRetryId = setTimeout(meglAttemptClaim, wait);
+}
+
+/* a service-level failure (network / server down): counts toward the give-up cap */
+function meglServiceFail(msg) {
+  if (meglPhaseState !== 'searching') return;
+  meglAttempts++;
+  if (meglAttempts > meglMaxAttempts) { meglGiveUp(); return; }
+  meglRetry(msg);
+}
+
+/* the holder's connection keeps failing (gone or a stuck ghost): capped */
+function meglDialFail(msg) {
+  if (meglPhaseState !== 'searching') return;
+  meglDialFails++;
+  if (meglDialFails >= 4) {
+    meglCleanup();
+    meglPhaseState = 'error';
+    meglEndMsg = 'The queue seems stuck (the waiting buddy is not responding). This usually clears up in a minute — please try again!';
+    meglRender();
+    beep('wrong');
+    return;
+  }
+  meglRetry(msg);
+}
+
+/* a live session is using the queue: keep waiting politely, forever if needed */
+function meglBusyRetry(msg) {
+  if (meglPhaseState !== 'searching') return;
+  meglDialFails = 0;
+  meglStatus = msg || 'Queue busy — waiting for the next free slot…';
+  meglUpdateStatus();
+  clearTimeout(meglRetryId);
+  meglRetryId = setTimeout(meglAttemptClaim, meglBusyDelay + Math.random() * 2000);
 }
 
 function meglCancel() {
