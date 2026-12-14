@@ -491,6 +491,7 @@ function topicCard(t) {
 let flashConfig = { scope: 'all', topicId: null };
 let flashDeck = [], flashIdx = 0, flashFlipped = false;
 let flashStageEl = null;
+let flashReviewRun = false;
 
 VIEWS.flashcards = () => {
   const wrap = el('div');
@@ -507,10 +508,15 @@ VIEWS.flashcards = () => {
     el('option', { value: 'concept' }, 'Big-idea questions'),
     el('option', { value: 'both' }, 'Everything'));
   modeSel.value = flashConfig.mode || 'vocab';
+  const masteredCheck = el('input', { type: 'checkbox' });
+  masteredCheck.checked = !!flashConfig.includeMastered;
+  masteredCheck.addEventListener('change', () => { flashConfig.includeMastered = masteredCheck.checked; });
   setup.append(
     el('label', null, 'Deck', scopeSel),
     el('label', null, 'Card type', modeSel),
-    el('button', { class: 'btn', onclick: () => { flashConfig = { scope: scopeSel.value === 'all' ? 'all' : 'unit', unit: +scopeSel.value, mode: modeSel.value }; startDeck(); } }, '🔄 New deck'));
+    el('label', { style: 'display:flex;gap:7px;align-items:center;text-transform:none;letter-spacing:0;font-size:.8rem;color:var(--ink)' },
+      masteredCheck, 'Include mastered cards'),
+    el('button', { class: 'btn', onclick: () => { flashConfig = { scope: scopeSel.value === 'all' ? 'all' : 'unit', unit: +scopeSel.value, mode: modeSel.value, includeMastered: masteredCheck.checked }; startDeck(); } }, '🔄 New deck'));
 
   const stage = el('div', { class: 'flash-stage', id: 'flash-stage' });
   flashStageEl = stage;
@@ -519,7 +525,11 @@ VIEWS.flashcards = () => {
     wrap.prepend(el('p', { style: 'font-weight:800;color:var(--blue-dark);margin:0 0 10px' },
       `🎯 Topic sprint: cards from "${(topicById.get(flashConfig.topicId) || {}).title}". Pick a different deck below.`));
   }
-  if (flashDeck.length) renderFlashStage(); else startDeck();
+  if (flashDeck.length) {
+    // a fully mastered deck counts as "finished" — reopen it as a review run
+    if (flashDeck.every(c => S.knownCards.includes(c.id)) && !flashReviewRun) startDeck({ review: true });
+    else renderFlashStage();
+  } else startDeck();
   return wrap;
 };
 
@@ -548,16 +558,26 @@ function flashPool() {
 
 function flashStage() { return flashStageEl || $('#flash-stage'); }
 
-function startDeck() {
-  const pool = flashPool().filter(c => !S.knownCards.includes(c.id));
+function startDeck(opts = {}) {
+  if (opts.review) flashConfig.includeMastered = true;
+  if (opts.fresh) flashConfig.includeMastered = false;
+  flashReviewRun = !!flashConfig.includeMastered;
+  let pool = flashPool();
+  if (!flashConfig.includeMastered) pool = pool.filter(c => !S.knownCards.includes(c.id));
   flashDeck = shuffle(pool).slice(0, 20);
   flashIdx = 0; flashFlipped = false;
   renderFlashStage();
   if (!flashDeck.length) {
+    const hasKnown = flashPool().some(c => S.knownCards.includes(c.id));
     flashStage().append(el('div', { class: 'card result-card' },
       el('span', { class: 'result-emoji' }, '🎉'),
       el('h2', null, 'Deck cleared!'),
-      el('p', null, "You've mastered every card in this pool. Switch decks or pick 'Everything'.")));
+      el('p', null, hasKnown
+        ? "You've mastered every card in this pool. Need a refresher? Run them again."
+        : 'No cards in this pool yet — switch decks or pick a unit with topics.'),
+      hasKnown ? el('div', { class: 'result-actions' },
+        el('button', { class: 'btn gold', onclick: () => startDeck({ review: true }) }, '🔁 Review mastered cards'),
+        el('button', { class: 'btn ghost', onclick: () => showView('quiz') }, '⚡ Quiz time')) : null));
   }
 }
 
@@ -569,7 +589,7 @@ function renderFlashStage() {
   const c = flashDeck[flashIdx];
   const known = S.knownCards.length;
   stage.append(
-    el('div', { class: 'flash-meta' }, `Card ${flashIdx + 1} of ${flashDeck.length} · ${known} mastered total`),
+    el('div', { class: 'flash-meta' }, `${flashReviewRun ? '🔁 Review run · ' : ''}Card ${flashIdx + 1} of ${flashDeck.length} · ${known} mastered total`),
     el('div', { class: 'flash-card' + (flashFlipped ? ' flipped' : ''), onclick: () => { flashFlipped = !flashFlipped; beep('click'); renderFlashStage(); } },
       el('div', { class: 'flash-face front' },
         el('span', { class: 'kind' }, c.kind), el('div', { class: 'term' }, c.front),
@@ -604,7 +624,8 @@ function nextCard(got) {
       el('h2', null, 'Deck finished!'),
       el('p', null, `You mastered ${S.knownCards.length} cards so far. Shuffle a fresh deck?`),
       el('div', { class: 'result-actions' },
-        el('button', { class: 'btn', onclick: () => startDeck() }, '🔄 Shuffle again'),
+        el('button', { class: 'btn gold', onclick: () => startDeck({ review: true }) }, '🔁 Review again'),
+        el('button', { class: 'btn', onclick: () => startDeck({ fresh: true }) }, '🔄 Fresh deck'),
         el('button', { class: 'btn ghost', onclick: () => showView('quiz') }, '⚡ Quiz time'))));
     return;
   }
