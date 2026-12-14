@@ -38,13 +38,20 @@ const SAVE_KEY = 'civics-quest-v1';
 const defaultState = () => ({
   xp: 0, totalCorrect: 0, totalAnswered: 0, speedCorrect: 0,
   streakDays: 0, bestStreak: 0, lastActive: '',
-  mastery: {},              // benchmark -> { streak, done }
+  mastery: {},              // benchmark -> { streak, done, last, hits, miss }
   notes: {},                // topicId -> note text
+  cardBoxes: {},            // flashcard Leitner: cardId -> { box, due }
   knownCards: [],           // flashcard ids marked "got it"
   flashGot: 0, matchBest: null,
   ach: [],                  // achievement ids
   sound: true,
   nickname: '',
+  onboarded: false,         // placement quiz done
+  mascot: { name: 'Sam', hat: 'none' },
+  dayLog: {},               // 'YYYY-MM-DD' -> true, for the streak calendar
+  streakFreezes: 0, lastFreezeGrant: 0,
+  doubleXpNext: false, chestsOpened: 0, spotChecks: 0, chatSeconds: 0,
+  blitzBest: 0, weekHistory: {},
   bestQuizPct: 0, eocBestPct: 0, dailyDone: '',
   unitsVisited: [], dailyXP: 0, dailyDate: ''
 });
@@ -94,7 +101,15 @@ const ACHIEVEMENTS = {
   explorer:       { emoji: '🗺️', name: 'Explorer',         desc: 'Browse every unit in Topics' },
   eoc80:          { emoji: '🥇', name: 'EOC Ready',         desc: 'Score 80%+ on an official EOC set' },
   level5:         { emoji: '🌟', name: 'Rising Star',       desc: 'Reach level 5' },
-  buddy1:         { emoji: '🤝', name: 'Wingman',           desc: 'Match with a StudyMegl study buddy' }
+  buddy1:         { emoji: '🤝', name: 'Wingman',           desc: 'Match with a StudyMegl study buddy' },
+  night_owl:      { emoji: '🌙', name: 'Night Owl',          desc: 'Study after 9 PM', hidden: true },
+  chatterbox:     { emoji: '🗣️', name: 'Debate Club',        desc: 'Spend 10 minutes chatting with a study buddy', hidden: true },
+  double_trouble: { emoji: '🎪', name: 'Glutton for Punishment', desc: 'Miss the same question twice in one quiz', hidden: true },
+  chest_lord:     { emoji: '🎁', name: 'Loot Collector',     desc: 'Open 5 reward chests', hidden: true },
+  goldbadge:      { emoji: '🥇', name: 'Constitutional Gold', desc: 'Keep a 14-day streak alive', hidden: true },
+  blitzer:        { emoji: '⚡', name: 'Sprinter',            desc: 'Finish a 60-second Blitz round', hidden: true },
+  spotmaster:     { emoji: '🕰️', name: 'Timekeeper',         desc: 'Pass 5 mastery spot checks', hidden: true },
+  birdwatcher:    { emoji: '🦅', name: 'Bird Watcher',       desc: 'Give your eagle a name', hidden: true }
 };
 
 function unlock(id) {
@@ -102,6 +117,7 @@ function unlock(id) {
   S.ach.push(id);
   save();
   const a = ACHIEVEMENTS[id];
+  if (!a) return;
   toast(a.emoji, `Achievement unlocked: ${a.name}!`, a.desc, true);
   confettiBurst(120);
   beep('achieve');
@@ -120,6 +136,9 @@ function checkAchievements() {
   if (done >= 10) unlock('boss10');
   if (done >= Object.keys(DATA.practice).length) unlock('boss40');
   if (S.eocBestPct >= 80) unlock('eoc80');
+  const hr = new Date().getHours();
+  if (hr >= 21 || hr < 5) unlock('night_owl');
+  if ((S.spotChecks || 0) >= 5) unlock('spotmaster');
 }
 
 /* ---------------- daily streak ---------------- */
@@ -127,16 +146,50 @@ function touchDailyStreak() {
   const today = new Date().toDateString();
   if (S.lastActive === today) return;
   const yesterday = new Date(Date.now() - 864e5).toDateString();
-  S.streakDays = S.lastActive === yesterday ? S.streakDays + 1 : 1;
-  S.bestStreak = Math.max(S.bestStreak, S.streakDays);
+  if (S.lastActive !== yesterday) {
+    const gapDays = S.lastActive ? Math.round((Date.now() - new Date(S.lastActive).getTime()) / 864e5) : 99;
+    if ((S.streakFreezes || 0) > 0 && gapDays === 2) {
+      S.streakFreezes--;
+      toast('🧊', 'Streak freeze used!', 'Your streak survived a missed day.');
+    } else {
+      S.streakDays = 1;
+    }
+  } else {
+    S.streakDays++;
+  }
+  S.bestStreak = Math.max(S.bestStreak || 0, S.streakDays);
   S.lastActive = today;
+  S.dayLog = S.dayLog || {};
+  S.dayLog[new Date().toISOString().slice(0, 10)] = true;
   if (S.streakDays > 1) toast('🔥', `${S.streakDays}-day streak!`, 'Come back tomorrow to keep it going.');
+  // escalating rewards, all earned by showing up and studying
+  if (S.streakDays > 0 && S.streakDays % 5 === 0) {
+    S.streakFreezes = (S.streakFreezes || 0) + 1;
+    toast('🧊', 'Streak freeze earned!', 'A missed day won\'t break your streak once.');
+  }
+  if (S.streakDays >= 7 && !(S.cosmetics && S.cosmetics.santa)) {
+    S.cosmetics = Object.assign({ santa: true }, S.cosmetics);
+    toast('🎅', '7-day streak!', 'You unlocked the SANTA hat for your eagle!');
+  }
+  if (S.streakDays >= 14) unlock('goldbadge');
+  if ((S.streakDays >= 3) && !(S.mascot && S.mascot.hat !== 'none')) {
+    if (!S.mascot) S.mascot = defaultState().mascot;
+  }
   save();
 }
 
 /* ---------------- XP ---------------- */
 function addXP(amount, reason) {
   if (!amount) return;
+  if (S.doubleXpNext) {
+    amount *= 2;
+    S.doubleXpNext = false;
+    toast('⚡', 'Double XP spent!', 'That quiz paid out double.');
+  }
+  if (xmasActive()) {
+    amount *= 2; // 🎄 season bonus
+    if (!xmasToastDone) { xmasToastDone = true; toast('🎄', 'Christmas double XP!', 'Every reward pays double through the holidays.'); }
+  }
   const before = levelInfo().lvl;
   S.xp += amount;
   touchDailyStreak();
@@ -220,12 +273,31 @@ function confettiLoop() {
 /* ---------------- toast ---------------- */
 function toast(emoji, title, sub, gold) {
   const region = $('#toast-region');
+  while (region.children.length >= 3) region.firstChild.remove(); // never flood the corner
   const t = el('div', { class: 'toast' + (gold ? ' gold' : '') },
     el('span', { class: 't-emoji' }, emoji),
     el('div', {}, el('strong', null, title), sub ? el('small', null, sub) : null));
   region.append(t);
   setTimeout(() => { t.classList.add('hide'); setTimeout(() => t.remove(), 350); }, 3400);
 }
+
+/* anchored popover for vocab chips & achievement details */
+let popEl = null;
+function showPopover(anchor, contentNode) {
+  hidePopover();
+  popEl = el('div', { class: 'pop' }, contentNode);
+  window.document.body.append(popEl);
+  const r = anchor.getBoundingClientRect();
+  const w = Math.min(250, window.innerWidth - 24);
+  popEl.style.width = w + 'px';
+  popEl.style.left = Math.max(10, Math.min(r.left, window.innerWidth - w - 12)) + 'px';
+  popEl.style.top = Math.min(r.bottom + 6, window.innerHeight - 120) + 'px';
+  setTimeout(() => {
+    const off = e => { if (popEl && !popEl.contains(e.target) && e.target !== anchor) hidePopover(); };
+    window.document.addEventListener('click', off, { once: true });
+  }, 0);
+}
+function hidePopover() { if (popEl) { popEl.remove(); popEl = null; } }
 
 /* ================= DATA ================= */
 let DATA = null;
@@ -287,9 +359,16 @@ function starsFor(bench) {
 const VIEWS = {};
 let currentView = 'home';
 let dataReady = false;
-function showView(name) {
+let currentHash = '';
+
+function showView(name, param) {
   currentView = name;
-  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === name));
+  if (name === 'topics' && param !== undefined && !Number.isNaN(+param)) activeUnit = +param;
+  if (name === 'videos' && param !== undefined && !Number.isNaN(+param)) videoSel.unit = +param;
+  $$('.tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.view === name);
+    t.setAttribute('aria-selected', String(t.dataset.view === name));
+  });
   const app = $('#app');
   app.innerHTML = '';
   if (!dataReady) {
@@ -301,16 +380,42 @@ function showView(name) {
   }
   app.append(VIEWS[name]());
   app.focus({ preventScroll: true });
-  scrollTo(0, 0);
+  const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'instant' });
   beep('click');
+  // keep the URL in sync so back/refresh/share links work (#/topics/2)
+  const target = '#/' + name + (param !== undefined ? '/' + param : '');
+  if (location.hash !== target) { currentHash = target; location.hash = target; }
 }
+
+function applyHash() {
+  if (location.hash === currentHash || !location.hash || location.hash === '#') return;
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  const name = parts[0];
+  if (name === 'challenge') { startChallengeQuiz(parts[1]); return; }
+  if (VIEWS[name]) showView(name, parts[1]);
+  else showView('home');
+}
+window.addEventListener('hashchange', applyHash);
+
 $$('.tab').forEach(t => t.addEventListener('click', () => showView(t.dataset.view)));
 $('#brand-home').addEventListener('click', () => showView('home'));
+// arrow-key navigation across the tab bar
+$('.tabs').addEventListener('keydown', e => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const tabs = $$('.tab');
+  const idx = tabs.findIndex(t => t.classList.contains('active'));
+  const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  next.focus();
+  showView(next.dataset.view);
+  e.preventDefault();
+});
 
 /* ---------------- HUD ---------------- */
 function renderHUD() {
   const lv = levelInfo();
-  $('#hud-level-text').textContent = `Lv ${lv.lvl} · ${lv.title[0]}`;
+  $('#hud-level-text').textContent = `Lv ${lv.lvl}`;
+  $('#hud-level').title = `${lv.title[0]} — ${lv.pct}% to next level`;
   $('#hud-streak-text').textContent = S.streakDays;
   $('#xpbar').style.width = lv.pct + '%';
   $('#sound-toggle').setAttribute('aria-pressed', String(S.sound));
@@ -333,28 +438,76 @@ const TIPS = [
   'Reading the topic card first makes the quiz questions way easier.',
   'Every benchmark you master gets ★★★. Collect all 40!'
 ];
+function mascotHTML() {
+  const hat = S.mascot && S.mascot.hat !== 'none' ? S.mascot.hat : (document.body.classList.contains('xmas') ? '🎅' : '');
+  const name = (S.mascot && S.mascot.name) || 'Sam';
+  return { hat, name };
+}
 VIEWS.home = () => {
   const lv = levelInfo();
   const wrap = el('div');
+  const m = mascotHTML();
 
-  const hero = el('div', { class: 'hero-grid' },
-    el('div', { class: 'hero-card' },
-      el('span', { class: 'overline' }, 'Florida Middle-School Civics'),
-      el('h1', null, 'Civics ', el('em', null, 'Quest')),
-      el('p', null, `Welcome back, ${lv.title[0]}. Master all 40 benchmarks, earn your ranks, and become the Constitution Master.`),
-      el('div', { class: 'hero-actions' },
-        el('button', { class: 'btn gold big', onclick: () => showView('quiz') }, '⚡ Play a Quiz'),
-        el('button', { class: 'hero-ghost', onclick: () => showView('boss') }, '👑 Boss Battle'))
-    ),
-    el('div', { class: 'mascot-says' },
-      el('span', { class: 'who' }, '🦅 Sam the Eagle says:'),
-      el('p', { class: 'bubble' }, TIPS[Math.floor(Math.random() * TIPS.length)]),
-      el('div', { class: 'stat-grid', style: 'margin-top:12px' },
-        statTile('accent-gold', `Lv ${lv.lvl}`, 'Level'),
-        statTile('accent-red', S.streakDays, 'Day streak'),
-        statTile('accent-blue', S.totalCorrect, 'Correct'),
-        statTile('accent-green', overallMasteryPct() + '%', 'Mastered'))
-    ));
+  // first visit: placement quiz with an instant win + ONE clear next step
+  let hero;
+  if (!S.onboarded) {
+    hero = el('div', { class: 'hero-grid' },
+      el('div', { class: 'hero-card' },
+        el('span', { class: 'overline' }, 'Florida Middle-School Civics'),
+        el('h1', null, 'Civics ', el('em', null, 'Quest')),
+        el('p', null, 'New here? Take the 60-second placement quiz — 5 questions, no pressure, and see how much you already know.'),
+        el('div', { class: 'hero-actions' },
+          el('button', { class: 'btn gold big', onclick: () => { quizConfig = { scope: 'all', count: 5, lives: 99, practice: true, onboarding: true }; startQuiz(); showView('quiz'); } }, '🎯 Start placement quiz'))),
+      el('div', { class: 'mascot-says' },
+        el('span', { class: 'who' }, `🦅 ${m.name} the Eagle says:`),
+        el('p', { class: 'bubble' }, 'First — give me a name!'),
+        el('div', { style: 'display:flex;gap:8px;margin-top:8px;flex-wrap:wrap' },
+          el('input', { id: 'mascot-name', maxlength: '14', placeholder: 'e.g. Liberty', style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:150px' }),
+          el('button', { class: 'btn', onclick: () => {
+            const v = ($('#mascot-name') || {}).value || '';
+            const clean = v.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 14);
+            if (clean) {
+              S.mascot = S.mascot || { name: 'Sam', hat: 'none' };
+              S.mascot.name = clean;
+              save();
+              unlock('birdwatcher');
+              showView('home');
+            }
+          } }, 'Name my eagle'))));
+  } else {
+    // daily challenge card: countdown + streak calendar
+    const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
+    const left = midnight - Date.now();
+    const cd = `${Math.floor(left / 36e5)}:${String(Math.floor(left % 36e5 / 6e4)).padStart(2, '0')}:${String(Math.floor(left % 6e4 / 1000)).padStart(2, '0')}`;
+    const doneToday = S.dailyDone === new Date().toDateString();
+    const days = [];
+    for (let i = 27; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
+      days.push(el('span', { class: 'cal-day' + ((S.dayLog || {})[d] ? ' on' : '') }, ''));
+    }
+    hero = el('div', { class: 'hero-grid' },
+      el('div', { class: 'hero-card' },
+        el('span', { class: 'overline' }, 'Florida Middle-School Civics'),
+        el('h1', null, 'Civics ', el('em', null, 'Quest')),
+        el('p', null, `Welcome back, ${lv.title[0]}. Master all 40 benchmarks, earn your ranks, and become the Constitution Master.`),
+        el('div', { class: 'daily-card' },
+          el('div', null,
+            el('strong', null, '📅 Daily Challenge'),
+            el('div', { style: 'font-size:.8rem;color:#c3c8e8' }, doneToday ? '✅ Done today — come back tomorrow!' : `resets in ${cd} · 🔥 keep your ${S.streakDays}-day streak`)),
+          el('button', { class: 'btn gold', disabled: doneToday ? '' : null, onclick: () => { quizConfig = { scope: 'daily', count: 5 }; startQuiz(); showView('quiz'); } }, doneToday ? 'Done ✓' : 'Play now')),
+        el('div', { class: 'cal-grid' }, days),
+        el('div', { class: 'hero-actions' },
+          el('button', { class: 'btn gold big', onclick: () => showView('quiz') }, '⚡ Play a Quiz'),
+          el('button', { class: 'hero-ghost', onclick: () => showView('boss') }, '👑 Boss Battle'))),
+      el('div', { class: 'mascot-says' },
+        el('span', { class: 'who' }, `🦅${m.hat ? ' ' + m.hat : ''} ${m.name} the Eagle says:`),
+        el('p', { class: 'bubble' }, TIPS[Math.floor(Math.random() * TIPS.length)]),
+        el('div', { class: 'stat-grid', style: 'margin-top:12px' },
+          statTile('accent-green', overallMasteryPct() + '%', 'Mastered'),
+          statTile('accent-gold', `Lv ${lv.lvl}`, 'Level'),
+          statTile('accent-red', S.streakDays, 'Day streak'),
+          statTile('accent-blue', S.totalCorrect, 'Correct'))));
+  }
 
   const modes = el('div', { class: 'mode-grid' },
     modeCard('📚', 'Topic Explorer', 'Read summaries, examples & key vocabulary', () => showView('topics')),
@@ -367,22 +520,160 @@ VIEWS.home = () => {
     modeCard('🤝', 'StudyMegl', 'Match with a real study buddy & chat', () => showView('meet')));
 
   const mastery = el('div', { class: 'card mastery-strip' },
-    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, '🗺️ Your conquest map'),
+    el('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px' },
+      el('h2', { class: 'section-title', style: 'font-size:1.2rem;margin:0' }, '🗺️ Your conquest map'),
+      el('button', { class: 'btn ghost', style: 'margin-left:auto;padding:8px 14px;font-size:.85rem', onclick: printReportCard }, '📋 Report card (print)')),
     DATA.study.map((u, i) => {
       const pct = unitMasteryPct(i);
-      return el('div', { class: 'mastery-row' },
+      return el('button', { class: 'mastery-row', title: 'Open this unit in Topics', onclick: () => showView('topics', i) },
         el('span', { class: 'name' }, u.title),
         el('div', { class: 'bar' }, el('div', { class: 'fill', style: `width:${pct}%` })),
         el('span', { class: 'pct' }, `${pct}%`));
     }));
 
-  const achs = el('div', { class: 'card', style: 'margin-top:16px' },
-    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, `🏆 Achievements (${S.ach.length}/${Object.keys(ACHIEVEMENTS).length})`),
-    el('div', { class: 'ach-strip' },
-      Object.entries(ACHIEVEMENTS).map(([id, a]) =>
-        el('span', { class: 'ach-chip ' + (S.ach.includes(id) ? 'unlocked' : 'locked'), title: a.desc }, `${a.emoji} ${a.name}`))));
+  const weak = weakestBenchmarks(3);
+  const weakCard = el('div', { class: 'card', style: 'margin-top:16px' },
+    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, '🎯 Your 3 weakest benchmarks'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Give these five minutes and your weakest links get stronger.'),
+    el('div', { class: 'weak-list' },
+      weak.map(w => el('div', { class: 'weak-item' },
+        el('span', { class: 'code-chip' }, w.code.replace('SS.7.CG.', '')),
+        el('span', { class: 'weak-title' }, w.title)))),
+    el('button', { class: 'btn gold', style: 'margin-top:12px', onclick: practiceWeakSpots }, '⚡ Drill these now'));
 
-  wrap.append(hero, modes, mastery, achs);
+  const backup = el('div', { class: 'card', style: 'margin-top:16px' },
+    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, '⚙️ Progress backup'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Your progress lives in this browser. Switching devices? Export it here and import it there — school computer to home computer works too.'),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export progress'),
+      el('label', { class: 'btn ghost', style: 'cursor:pointer' }, '⬆️ Import from file',
+        el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: e => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => backupImport(String(reader.result));
+          reader.readAsText(file);
+          e.target.value = '';
+        } }))),
+    el('textarea', { id: 'backup-paste', placeholder: '…or paste a backup code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
+    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted code'));
+  const achs = el('div', { class: 'card', style: 'margin-top:16px' },
+    el('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' },
+      el('h2', { class: 'section-title', style: 'font-size:1.2rem;margin:0' }, `🏆 Achievements`),
+      el('button', { class: 'btn ghost', style: 'padding:6px 14px;font-size:.82rem', onclick: () => showView('settings') }, `${S.ach.length}/${Object.keys(ACHIEVEMENTS).length} — view all`)));
+
+  wrap.append(hero, modes, mastery, weakCard, achs);
+  return wrap;
+};
+
+/* =====================================================================
+   VIEW: SETTINGS — sound, mascot, backup, achievements, reset
+   ===================================================================== */
+let resetArmed = false;
+function doneCount() { return Object.values(S.mastery).filter(m => m.done).length; }
+function xmasActive() { return document.body.classList.contains('xmas'); }
+VIEWS.settings = () => {
+  const wrap = el('div');
+  const m = mascotHTML();
+  wrap.append(el('h2', { class: 'section-title' }, '⚙️ Settings'),
+    el('p', { class: 'section-sub' }, 'Your eagle, your sound, your progress.'));
+
+  const lv = levelInfo();
+  wrap.append(el('div', { class: 'card' },
+    el('h3', { style: 'margin:0 0 6px' }, '🎖️ Profile'),
+    el('p', { style: 'color:var(--muted);margin:0 0 12px' }, `Level ${lv.lvl} · ${lv.title[0]} · ${S.xp} XP · 🔥 ${S.streakDays}-day streak (best: ${S.bestStreak || 0}) · 🧊 ${S.streakFreezes || 0} freezes`)));
+
+  wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '🦅 Your eagle'),
+    el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:end' },
+      el('label', { style: 'display:grid;gap:4px;font-size:.75rem;font-weight:800;color:var(--muted)' }, 'Name',
+        el('input', { id: 'set-mascot-name', maxlength: '14', value: m.name, style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:150px' })),
+      el('label', { style: 'display:grid;gap:4px;font-size:.75rem;font-weight:800;color:var(--muted)' }, 'Hat',
+        (() => {
+          const sel = el('select', { id: 'set-mascot-hat', style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit' },
+            el('option', { value: 'none' }, 'No hat'),
+            el('option', { value: '🎅' }, '🎅 Santa hat' + (xmasActive() || (S.cosmetics || {}).santa ? '' : ' (7-day streak)')),
+            el('option', { value: '🎩' }, '🎩 Top hat' + (doneCount() >= 10 ? '' : ' (defeat 10 bosses)')),
+            el('option', { value: '👑' }, '👑 Crown' + (S.totalCorrect >= 100 ? '' : ' (100 correct)')),
+            el('option', { value: '🧢' }, '🧢 Cap' + (S.streakDays >= 3 ? '' : ' (3-day streak)')));
+          sel.value = m.hat;
+          return sel;
+        })()),
+      el('button', { class: 'btn', onclick: () => {
+        S.mascot = S.mascot || { name: 'Sam', hat: 'none' };
+        const name = ($('#set-mascot-name') || {}).value || '';
+        const clean = name.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 14);
+        if (clean) { S.mascot.name = clean; if (clean !== 'Sam') unlock('birdwatcher'); }
+        S.mascot.hat = ($('#set-mascot-hat') || {}).value || S.mascot.hat;
+        save();
+        toast('🦅', 'Eagle updated!', `${S.mascot.name} looks great.`);
+        showView('settings');
+      } }, 'Save eagle'))));
+
+  wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '🔊 Sound'),
+    el('button', { class: 'btn ghost', onclick: () => { S.sound = !S.sound; save(); renderHUD(); showView('settings'); } },
+      S.sound ? '🔊 Sound: ON (tap to mute)' : '🔇 Sound: OFF (tap to unmute)')));
+
+  wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '🤝 Chat nickname'),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      el('input', { id: 'set-nick', maxlength: '20', value: meglNickname(), style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:180px' }),
+      el('button', { class: 'btn', onclick: () => {
+        const v = meglSanitizeNick(($('#set-nick') || {}).value || '');
+        S.nickname = v; save();
+        toast('✅', 'Nickname saved', `You'll show up as ${v}.`);
+        showView('settings');
+      } }, 'Save'))));
+
+  wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '⚙️ Progress backup'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Progress lives in this browser. Export it to move it to another device — school computer to home computer works too.'),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export progress'),
+      el('label', { class: 'btn ghost', style: 'cursor:pointer' }, '⬆️ Import from file',
+        el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: e => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => backupImport(String(reader.result));
+          reader.readAsText(file);
+          e.target.value = '';
+        } }))),
+    el('textarea', { id: 'backup-paste', placeholder: '…or paste a backup code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
+    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted code')));
+
+  const achs = el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 10px' }, `🏆 Achievements — ${S.ach.length}/${Object.keys(ACHIEVEMENTS).length}`),
+    el('div', { class: 'ach-strip' },
+      Object.entries(ACHIEVEMENTS).map(([id, a]) => {
+        const locked = !S.ach.includes(id);
+        const hidden = a.hidden && locked;
+        return el('button', { class: 'ach-chip ' + (locked ? 'locked' : 'unlocked'), onclick: e => {
+          showPopover(e.currentTarget, el('div', null,
+            el('strong', null, hidden ? '??? Secret achievement' : `${a.emoji} ${a.name}`),
+            el('div', null, hidden ? 'Keep playing to discover this one!' : a.desc)));
+        } }, hidden ? '❓ ???' : `${a.emoji} ${a.name}`);
+      })));
+
+  const resetBtn = el('button', { class: 'btn red', onclick: e => {
+    if (!resetArmed) {
+      resetArmed = true;
+      e.currentTarget.textContent = '⚠️ Tap again to erase EVERYTHING';
+      setTimeout(() => { resetArmed = false; if (e.currentTarget.isConnected) e.currentTarget.textContent = 'Reset all progress'; }, 3500);
+      return;
+    }
+    S = defaultState();
+    save();
+    renderHUD();
+    resetArmed = false;
+    showView('home');
+    toast('🧹', 'Fresh start!', 'All progress wiped. Good luck!');
+  } }, 'Reset all progress');
+  wrap.append(achs, el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '🧹 Danger zone'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:0 0 10px' }, 'Erases XP, mastery, streaks and notes on this device. Export first!'),
+    resetBtn));
   return wrap;
 };
 function statTile(color, num, lbl) {
@@ -409,6 +700,9 @@ VIEWS.topics = () => {
   const unitList = el('div', { class: 'unit-list' });
   const grid = el('div', { class: 'topic-grid' });
 
+  wrap.append(el('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px' },
+    el('button', { class: 'btn ghost', id: 'cram-btn', style: 'padding:8px 14px;font-size:.85rem', onclick: () => printCramSheet(activeUnit) }, `🖨️ Print cram sheet for Unit ${activeUnit + 1}`)));
+
   function renderUnits() {
     unitList.innerHTML = '';
     DATA.study.forEach((u, i) => {
@@ -417,6 +711,8 @@ VIEWS.topics = () => {
         el('span', { class: 'badge' }, `${u.topics.length}`));
       unitList.append(b);
     });
+    const cram = $('#cram-btn');
+    if (cram) cram.textContent = `🖨️ Print cram sheet for Unit ${activeUnit + 1}`;
   }
   function renderGrid() {
     grid.innerHTML = '';
@@ -454,11 +750,10 @@ function topicCard(t) {
     const chips = el('div', { class: 'vocab-chips' });
     t.vocabulary.forEach(([term, def]) => {
       const chip = el('span', { class: 'vocab-chip' },
-        el('button', { onclick: e => {
-          const existing = chip.querySelector('.vocab-def');
-          if (existing) { existing.remove(); return; }
+        el('button', { title: 'Tap for the definition', onclick: e => {
           beep('click');
-          chip.append(el('div', { class: 'vocab-def' }, `${term}: ${def}`));
+          showPopover(e.currentTarget, el('div', null,
+            el('strong', null, term), el('div', null, def)));
         } }, term));
       chips.append(chip);
     });
@@ -568,7 +863,14 @@ function startDeck(opts = {}) {
   flashReviewRun = !!flashConfig.includeMastered;
   let pool = flashPool();
   if (!flashConfig.includeMastered) pool = pool.filter(c => !S.knownCards.includes(c.id));
-  flashDeck = shuffle(pool).slice(0, 20);
+  // spaced repetition: unseen first, then overdue, then soonest-due
+  const now = Date.now();
+  const prio = c => {
+    const st = cardState(c.id);
+    return !st ? 0 : st.due <= now ? 1 : 2;
+  };
+  pool.sort((a, b) => prio(a) - prio(b));
+  flashDeck = shuffle(pool.slice(0, 20));
   flashIdx = 0; flashFlipped = false;
   renderFlashStage();
   if (!flashDeck.length) {
@@ -592,8 +894,9 @@ function renderFlashStage() {
   if (!flashDeck.length) return;
   const c = flashDeck[flashIdx];
   const known = S.knownCards.length;
+  const dueCount = flashPool().filter(x => cardIsDue(x) && S.knownCards.includes(x.id)).length;
   stage.append(
-    el('div', { class: 'flash-meta' }, `${flashReviewRun ? '🔁 Review run · ' : ''}Card ${flashIdx + 1} of ${flashDeck.length} · ${known} mastered total`),
+    el('div', { class: 'flash-meta' }, `${flashReviewRun ? '🔁 Review run · ' : ''}Card ${flashIdx + 1} of ${flashDeck.length} · ${known} learned · ${dueCount} due for review`),
     el('div', { class: 'flash-card' + (flashFlipped ? ' flipped' : ''), onclick: () => { flashFlipped = !flashFlipped; beep('click'); renderFlashStage(); } },
       el('div', { class: 'flash-face front' },
         el('span', { class: 'kind' }, c.kind), el('div', { class: 'term' }, c.front),
@@ -604,6 +907,23 @@ function renderFlashStage() {
     el('div', { class: 'flash-controls' },
       el('button', { class: 'btn red', onclick: () => { beep('wrong'); nextCard(false); } }, '😅 Still learning'),
       el('button', { class: 'btn green', onclick: () => { beep('correct'); nextCard(true); } }, '✅ Got it!')));
+}
+
+/* Leitner box spaced repetition: again → back tomorrow's-queue (box 0),
+   good → box grows, intervals expand (1 day → 3 days). "Got it" cards return
+   when due instead of disappearing forever. */
+const FLASH_BOX_DELAYS = [0, 864e5, 3 * 864e5];
+function cardState(id) { return (S.cardBoxes && S.cardBoxes[id]) || null; }
+function cardGrade(id, good) {
+  if (!S.cardBoxes) S.cardBoxes = {};
+  const st = S.cardBoxes[id] || { box: 0, due: 0 };
+  st.box = good ? Math.min((st.box || 0) + 1, 2) : 0;
+  st.due = Date.now() + FLASH_BOX_DELAYS[st.box];
+  S.cardBoxes[id] = st;
+}
+function cardIsDue(c) {
+  const st = cardState(c.id);
+  return !st || st.due <= Date.now(); // never-seen cards are always due
 }
 
 function nextCard(got) {
@@ -617,6 +937,7 @@ function nextCard(got) {
       checkAchievements();
     }
   }
+  if (c) cardGrade(c.id, got); // both buttons update the schedule
   flashIdx++;
   flashFlipped = false;
   if (flashIdx >= flashDeck.length) {
@@ -626,7 +947,7 @@ function nextCard(got) {
     stage.append(el('div', { class: 'card result-card' },
       el('span', { class: 'result-emoji' }, '🃏'),
       el('h2', null, 'Deck finished!'),
-      el('p', null, `You mastered ${S.knownCards.length} cards so far. Shuffle a fresh deck?`),
+      el('p', null, `You mastered ${S.knownCards.length} cards so far. Cards you grade "Got it" come back on a spaced schedule.`),
       el('div', { class: 'result-actions' },
         el('button', { class: 'btn gold', onclick: () => startDeck({ review: true }) }, '🔁 Review again'),
         el('button', { class: 'btn', onclick: () => startDeck({ fresh: true }) }, '🔄 Fresh deck'),
@@ -653,6 +974,7 @@ VIEWS.match = () => {
   setup.append(
     el('label', null, 'Word pool', scopeSel),
     el('button', { class: 'btn gold', onclick: () => startMatch(scopeSel.value) }, '▶ Start round'));
+  if (S.matchBest) setup.append(el('span', { style: 'margin-left:auto;align-self:center;font-weight:800;color:var(--muted);font-size:.85rem' }, `⚡ Best time: ${fmtTime(S.matchBest)}`));
   const board = el('div', { id: 'match-area' });
   matchAreaEl = board;
   wrap.append(setup, board);
@@ -691,9 +1013,11 @@ function renderMatchBoard() {
     el('span', { class: 'pill' }, `❌ ${m.wrongClicks}`)));
 
   const board = el('div', { class: 'match-board' });
+  board.append(el('div', { class: 'match-colhead' }, '📖 Terms'),
+    el('div', { class: 'match-colhead' }, '📝 Definitions'));
   const mkTile = (item, side) => {
     const tile = el('button', { class: 'match-tile', 'data-side': side, 'data-id': item.id },
-      side === 'left' ? `📖 ${item.text}` : item.text);
+      item.text);
     tile.addEventListener('click', () => matchClick(tile, side, item.id));
     return tile;
   };
@@ -772,17 +1096,18 @@ VIEWS.quiz = () => {
   const setup = el('div', { class: 'card' });
   const scopeSel = el('select', null,
     el('option', { value: 'all' }, '🎲 Mixed review (all units)'),
+    el('option', { value: 'blitz' }, '⚡ Blitz (60-second sprint)'),
     el('option', { value: 'daily' }, '📅 Daily Challenge (weakest benchmarks)'),
     el('option', { value: 'eoc' }, '🥇 Official EOC questions'),
     DATA.study.map((u, i) => el('option', { value: 'unit:' + i }, `Unit ${i + 1}: ${u.title}`)));
   scopeSel.value = quizConfig.scope;
   const countSel = el('select', null,
     [5, 10, 15, 20].map(n => el('option', { value: String(n) }, `${n} questions`)));
-  countSel.value = String(quizConfig.count || 10);
-  const heartsSel = el('select', null,
+  countSel.value = String(quizConfig.count || 10);  const heartsSel = el('select', null,
     el('option', { value: '3' }, '❤️❤️❤️ Classic (3 lives)'),
     el('option', { value: '1' }, '💀 Sudden death (1 life)'),
-    el('option', { value: '99' }, '🌿 Zen (no lives)'));
+    el('option', { value: '99' }, '🌿 Zen (no lives)'),
+    el('option', { value: 'practice' }, '🧘 Practice (no timer, no pressure)'));
 
   setup.append(
     el('div', { style: 'display:flex;gap:12px;flex-wrap:wrap;align-items:end' },
@@ -794,19 +1119,23 @@ VIEWS.quiz = () => {
         quizConfig = v.startsWith('unit:')
           ? { scope: 'unit', unit: +v.split(':')[1], count: +countSel.value }
           : { scope: v, count: +countSel.value };
-        quizConfig.lives = +heartsSel.value;
+        quizConfig.lives = heartsSel.value === 'practice' ? 99 : +heartsSel.value;
+        quizConfig.practice = heartsSel.value === 'practice';
         startQuiz();
       } }, '🚀 Start quiz')));
 
   if (S.bestQuizPct) wrap.append(el('p', { style: 'color:var(--muted);font-weight:700;margin-top:12px' },
     `Best quiz score: ${S.bestQuizPct}% · EOC best: ${S.eocBestPct || '—'}%`));
   wrap.append(setup);
+  wrap.append(el('p', { style: 'color:var(--muted);font-size:.78rem;margin-top:10px' },
+    '🥇 Official EOC questions are adapted from Florida\'s released end-of-course assessment materials (FLDOE).'));
   return wrap;
 };
 
 function buildPool(cfg) {
   let pool;
   if (cfg.scope === 'eoc') pool = allQuestions.filter(q => q.official);
+  else if (cfg.scope === 'custom') pool = allQuestions.filter(q => !q.official && cfg.benches.includes(q.bench));
   else if (cfg.scope === 'topic') pool = allQuestions.filter(q => q.topicId === cfg.topicId);
   else if (cfg.scope === 'unit') {
     const benches = new Set(DATA.study[cfg.unit].topics.map(t => t.code));
@@ -826,8 +1155,14 @@ function startQuiz() {
   quiz = {
     live: true, pool: pool.slice(0, len), idx: 0, correct: 0, combo: 0, bestCombo: 0,
     lives: quizConfig.lives ?? 3, fast: 0, t0: Date.now(),
-    timerId: null, answered: false, daily: quizConfig.scope === 'daily'
+    timerId: null, answered: false, daily: quizConfig.scope === 'daily',
+    practice: !!quizConfig.practice,
+    blitz: quizConfig.scope === 'blitz',
+    onboarding: !!quizConfig.onboarding,
+    challenge: quizConfig.challenge || null,
+    endAt: quizConfig.scope === 'blitz' ? Date.now() + 60000 : 0
   };
+  if (quiz.blitz) { quiz.lives = 99; quiz.pool = shuffle(buildPool({ scope: 'all' })); }
   renderQuizPlay();
 }
 
@@ -844,12 +1179,26 @@ function renderQuizPlay() {
   const hud = el('div', { class: 'quiz-hud' },
     el('span', { class: 'pill' }, `Q ${quiz.idx + 1}/${quiz.pool.length}`),
     el('span', { class: 'pill combo' }, `🔥 combo ×${quiz.combo}`),
-    quiz.lives < 99
-      ? el('span', { class: 'pill lives' }, '❤️'.repeat(Math.max(0, quiz.lives)) + '🖤'.repeat(Math.max(0, 3 - quiz.lives)))
-      : el('span', { class: 'pill' }, '🌿 Zen mode'),
+    quiz.practice
+      ? el('span', { class: 'pill' }, '🧘 Practice — no timer')
+      : quiz.lives < 99
+        ? el('span', { class: 'pill lives' }, '❤️'.repeat(Math.max(0, quiz.lives)) + '🖤'.repeat(Math.max(0, 3 - quiz.lives)))
+        : el('span', { class: 'pill' }, '🌿 Zen mode'),
     el('span', { class: 'pill' }, `⭐ ${quiz.correct} right`));
 
-  const timer = el('div', { class: 'quiz-timer' }, el('div', { class: 'fill', id: 'timer-fill' }));
+  if (quiz.blitz) {
+    const blitzPill = el('span', { class: 'pill', id: 'blitz-clock' }, '⏱️ 60s');
+    hud.append(blitzPill);
+    quiz.blitzTimer = setInterval(() => {
+      if (!quiz || !quiz.live) { clearInterval(quiz && quiz.blitzTimer); return; }
+      const left = Math.max(0, Math.ceil((quiz.endAt - Date.now()) / 1000));
+      const b = $('#blitz-clock');
+      if (b) b.textContent = `⏱️ ${left}s`;
+      if (left <= 0) { clearInterval(quiz.blitzTimer); renderQuizResult($('#app .quiz-shell')); }
+    }, 250);
+  }
+
+  const timer = quiz.practice ? null : el('div', { class: 'quiz-timer', id: 'quiz-timer' }, el('div', { class: 'fill', id: 'timer-fill' }));
 
   const choices = el('div', { class: 'choices' });
   const card = el('div', { class: 'q-card' },
@@ -857,7 +1206,9 @@ function renderQuizPlay() {
     el('p', { class: 'q-prompt' }, q.prompt),
     choices);
 
-  wrap.append(hud, timer, card);
+  wrap.append(hud);
+  if (timer) wrap.append(timer);
+  wrap.append(card);
   wrap.append(el('div', { class: 'quiz-actions', id: 'quiz-actions' }));
   app.append(wrap);
 
@@ -870,21 +1221,28 @@ function renderQuizPlay() {
   });
 
   quiz.qStart = Date.now();
-  quiz.timerId = setInterval(() => {
-    const fill = $('#timer-fill');
-    if (!fill || quiz.answered) return;
-    const elapsed = (Date.now() - quiz.qStart) / 1000;
-    const pct = Math.max(0, 100 - elapsed / 15 * 100);
-    fill.style.width = pct + '%';
-    fill.classList.toggle('low', pct < 30);
-    if (elapsed >= 15) answerQuiz(null, -1, q);
-  }, 100);
+  if (!quiz.practice) {
+    const tick = () => {
+      if (!quiz || !quiz.live || quiz.answered) return;
+      const fill = $('#timer-fill');
+      const bar = $('#quiz-timer');
+      if (!fill) return;
+      const elapsed = (Date.now() - quiz.qStart) / 1000;
+      const p = Math.max(0, 1 - elapsed / 15);
+      fill.style.transform = `scaleX(${p})`;
+      fill.classList.toggle('low', p < .3);
+      if (bar) bar.classList.toggle('pulse', p < .3);
+      if (p <= 0) { answerQuiz(null, -1, q); return; }
+      quiz.timerId = requestAnimationFrame(tick);
+    };
+    quiz.timerId = requestAnimationFrame(tick);
+  }
 }
 
 function answerQuiz(btn, choiceIdx, q) {
   if (quiz.answered) return;
   quiz.answered = true;
-  clearInterval(quiz.timerId);
+  if (quiz.timerId) { cancelAnimationFrame(quiz.timerId); clearInterval(quiz.timerId); }
   const good = choiceIdx === q.answer;
   const secs = (Date.now() - quiz.qStart) / 1000;
 
@@ -905,13 +1263,20 @@ function answerQuiz(btn, choiceIdx, q) {
     if (secs < 6) { quiz.fast++; S.speedCorrect++; }
     if (q.bench) {
       m.streak = (m.streak || 0) + 1;
+      m.hits = (m.hits || 0) + 1;
+      m.last = Date.now();
       if (m.streak >= 2 && !m.done) { m.done = true; toast('🛡️', `Benchmark mastered: ${q.bench}!`, '★★★ unlocked'); }
       S.mastery[q.bench] = m;
     }
     let xp = 10 + Math.min(quiz.combo, 5) * 2 + (secs < 6 ? 5 : 0);
+    // crit: ~8% of correct answers pay out big — pure felt-reward math
+    const crit = Math.random() < 0.08;
+    if (crit) { xp += 20; toast('💥', 'CRITICAL HIT!', `+${xp} XP — nice shot!`, true); confettiBurst(70); beep('achieve'); }
+    if (quiz.blitz) xp += 2; // blitz pays a touch more per answer
     quiz.lastXP = xp;
+    quiz.lastCrit = crit;
     addXP(xp);
-    beep('correct');
+    if (!crit) beep('correct');
     if (quiz.combo >= 5) { confettiBurst(60); unlock('streak5'); }
     checkAchievements();
   } else {
@@ -919,38 +1284,58 @@ function answerQuiz(btn, choiceIdx, q) {
     quiz.lives = quiz.lives >= 99 ? 99 : quiz.lives - 1;
     if (q.bench) {
       m.streak = 0;
+      m.miss = (m.miss || 0) + 1;
+      m.last = Date.now();
       S.mastery[q.bench] = m;
     }
+    // hidden: same question missed twice in one quiz
+    quiz.wrongCount = quiz.wrongCount || {};
+    quiz.wrongCount[q.prompt] = (quiz.wrongCount[q.prompt] || 0) + 1;
+    if (quiz.wrongCount[q.prompt] >= 2) unlock('double_trouble');
     beep('wrong');
   }
   save();
 
   const fb = el('div', { class: 'feedback ' + (good ? 'good' : 'bad') },
     el('strong', null, good
-      ? `✅ Correct! +${quiz.lastXP} XP`
+      ? `${quiz.lastCrit ? '💥 CRITICAL! ' : '✅ Correct! '}+${quiz.lastXP} XP`
       : `❌ Not quite — the answer is: ${q.choices[q.answer]}`),
     q.explanation ? el('span', null, q.explanation) : null);
 
   const actions = $('#quiz-actions');
+  actions.innerHTML = '';
   actions.append(fb);
+  if (quiz.blitz) {
+    // sprint: no waiting — brief feedback, auto-advance
+    if (Date.now() < quiz.endAt) {
+      setTimeout(() => { quiz.idx++; renderQuizPlay(); }, 450);
+    } else {
+      renderQuizResult($('#app .quiz-shell'));
+    }
+    return;
+  }
   const next = el('button', { class: 'btn gold', onclick: () => { quiz.idx++; renderQuizPlay(); } },
     quiz.idx + 1 >= quiz.pool.length || quiz.lives <= 0 ? 'See results 🏁' : 'Next question →');
   actions.append(next);
-  next.focus();
+  next.focus({ preventScroll: true });
 }
 
 function renderQuizResult(wrap) {
   quiz.live = false;
-  const total = quiz.pool.length;
-  const pct = Math.round(quiz.correct / total * 100);
+  if (quiz.blitzTimer) clearInterval(quiz.blitzTimer);
+  if (quiz.timerId) { cancelAnimationFrame(quiz.timerId); clearInterval(quiz.timerId); }
+  const isBlitz = quiz.blitz;
+  const total = isBlitz ? Math.max(1, quiz.correct) : quiz.pool.length;
+  const pct = isBlitz ? Math.min(100, Math.round(quiz.correct / 12 * 100)) : Math.round(quiz.correct / total * 100);
   const secs = (Date.now() - quiz.t0) / 1000;
-  if (pct > S.bestQuizPct && quiz.pool.every(q => !q.official)) { S.bestQuizPct = pct; }
+  if (!isBlitz && pct > S.bestQuizPct && quiz.pool.every(q => !q.official)) { S.bestQuizPct = pct; }
   if (quizConfig.scope === 'eoc' && pct > S.eocBestPct) S.eocBestPct = pct;
-  if (pct === 100) unlock('perfect');
+  if (isBlitz) { S.blitzBest = Math.max(S.blitzBest || 0, quiz.correct); unlock('blitzer'); }
+  if (pct === 100 && !isBlitz) unlock('perfect');
   checkAchievements();
   save();
 
-  const verdict = pct >= 90 ? ['🏆', 'Legendary!', 'gold'] : pct >= 70 ? ['🎉', 'Great job!', 'good'] : pct >= 50 ? ['💪', 'Good effort!', 'mid'] : ['📚', 'Keep studying!', 'low'];
+  const verdict = isBlitz ? ['⚡', 'Blitz over!', 'gold'] : pct >= 90 ? ['🏆', 'Legendary!', 'gold'] : pct >= 70 ? ['🎉', 'Great job!', 'good'] : pct >= 50 ? ['💪', 'Good effort!', 'mid'] : ['📚', 'Keep studying!', 'low'];
   if (pct >= 70) confettiBurst(pct >= 90 ? 200 : 110);
 
   if (quiz.daily) {
@@ -962,21 +1347,107 @@ function renderQuizResult(wrap) {
     }
   }
 
+  const sameSettings = () => startQuiz();
+  const actions = [];
+  if (quiz.onboarding) {
+    // placement result: encourage, reward, and hand ONE clear next step
+    if (!S.onboarded) {
+      S.onboarded = true;
+      addXP(150);
+      toast('🎖️', 'Welcome bonus!', '+150 XP — consider yourself leveled up!', true);
+    }
+    const nextBoss = Object.keys(DATA.practice).find(b => !masteryOf(b).done) || Object.keys(DATA.practice)[0];
+    wrap.innerHTML = '';
+    wrap.append(el('div', { class: 'card result-card' },
+      el('span', { class: 'result-emoji' }, '🎉'),
+      el('h2', null, `You scored ${quiz.correct}/${total}!`),
+      el('p', { style: 'font-family:var(--display);font-weight:700;font-size:1.15rem' },
+        pct >= 60 ? "You're already better than you think." : 'Every expert started exactly here. Let\'s build up!'),
+      el('p', { style: 'color:var(--muted)' }, 'Your eagle companion is ready. Time for your first real challenge:'),
+      el('div', { class: 'result-actions' },
+        el('button', { class: 'btn gold big', onclick: () => { boss = { live: true, manual: nextBoss, queue: [nextBoss], used: {}, current: null, answered: false }; nextBossQuestion(); showView('boss'); } },
+          `⚔️ Your first boss awaits: ${nextBoss.replace('SS.7.CG.', '')}`))));
+    quiz = null;
+    return;
+  }
+
+  // loot chest keyed to performance
+  let chest;
+  if (isBlitz) {
+    chest = null;
+  } else {
+    chest = el('div', { class: 'chest-wrap' },
+      el('button', { class: 'chest', onclick: e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        const rewards = [
+          { xp: pct >= 70 ? 50 : 20, label: 'XP bonus!' },
+          { freeze: 1, label: '🔥 Streak freeze earned!' },
+          { dbl: 1, label: '⚡ Double XP on your next quiz!' }
+        ];
+        const r = rewards[Math.floor(Math.random() * rewards.length)];
+        if (r.xp) addXP(r.xp);
+        if (r.freeze) { S.streakFreezes = (S.streakFreezes || 0) + 1; save(); }
+        if (r.dbl) { S.doubleXpNext = true; save(); }
+        S.chestsOpened = (S.chestsOpened || 0) + 1;
+        if (S.chestsOpened >= 5) unlock('chest_lord');
+        save();
+        confettiBurst(90);
+        beep('achieve');
+        btn.textContent = r.label;
+        btn.style.pointerEvents = 'none';
+      }, class: 'btn gold big' }, '🎁 Open your chest'));
+  }
+
+  // challenge link: same seeded questions for a friend
+  const seed = Math.random().toString(36).slice(2, 8);
+  const challengeLink = `${location.origin}${location.pathname}#/challenge/${seed}`;
+
+  const resultCode = isBlitz ? null : `${seed.slice(0, 3).toUpperCase()}-${pct.toString(36).toUpperCase()}`;
+
   wrap.innerHTML = '';
-  wrap.append(el('div', { class: 'card result-card' },
+  const card = el('div', { class: 'card result-card' },
     el('span', { class: 'result-emoji' }, verdict[0]),
     el('h2', null, verdict[1]),
     el('p', { style: 'color:var(--muted);font-weight:700' },
-      quiz.lives <= 0 ? 'Out of lives!' : quiz.daily ? 'Daily Challenge' : SCOPE_LABELS[quizConfig.scope] || 'Quiz'),
+      isBlitz ? `${quiz.correct} correct in 60 seconds${S.blitzBest ? ` · best: ${S.blitzBest}` : ''}`
+        : quiz.lives <= 0 ? 'Out of lives!' : quiz.daily ? 'Daily Challenge' : quiz.challenge ? 'Friend challenge' : SCOPE_LABELS[quizConfig.scope] || 'Quiz'),
     el('div', { class: 'result-stats' },
-      statTile('accent-blue', `${quiz.correct}/${total}`, 'Correct'),
-      statTile('accent-gold', pct + '%', 'Score'),
+      isBlitz ? statTile('accent-gold', quiz.correct, 'Correct')
+        : statTile('accent-gold', pct + '%', 'Score'),
+      statTile('accent-blue', isBlitz ? fmtTime(secs) : `${quiz.correct}/${total}`, isBlitz ? 'Time' : 'Correct'),
       statTile('accent-red', quiz.bestCombo, 'Best combo'),
       statTile('accent-green', fmtTime(secs), 'Time')),
+    chest,
     el('div', { class: 'result-actions' },
-      el('button', { class: 'btn gold', onclick: () => startQuiz() }, '🔁 Play again'),
-      el('button', { class: 'btn', onclick: () => { quiz = null; showView('quiz'); } }, '⚙️ Change mode'),
-      el('button', { class: 'btn ghost', onclick: () => showView('boss') }, '👑 Boss Battle'))));
+      el('button', { class: 'btn gold big', onclick: sameSettings }, '▶ One more round (same settings)'),
+      el('button', { class: 'btn', onclick: () => { quiz = null; showView('quiz'); } }, '⚙️ Change mode')),
+    el('div', { class: 'result-actions', style: 'margin-top:8px' },
+      el('button', { class: 'btn ghost', onclick: () => {
+        const url = challengeLink;
+        const ta = el('textarea', { style: 'position:fixed;opacity:0' }, url);
+        window.document.body.append(ta);
+        ta.select();
+        try { window.document.execCommand('copy'); toast('⚡', 'Challenge link copied!', 'Send it to a friend — you battle the same 10 questions.'); }
+        catch { toast('🔗', 'Challenge ready!', url); }
+        ta.remove();
+      } }, '⚡ Challenge a friend')),
+    quiz.challenge ? el('div', { style: 'margin-top:10px' },
+      el('p', { style: 'font-weight:800;font-size:.9rem' }, `Your result code: ${resultCode}`),
+      el('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap' },
+        el('input', { id: 'opp-code', placeholder: "Paste friend's code (e.g. ABC-4T)", style: 'padding:9px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:210px' }),
+        el('button', { class: 'btn', onclick: () => {
+          const v = ($('#opp-code') || {}).value || '';
+          const m = v.trim().match(/^([A-Z0-9]{3})-([0-9A-Z]+)$/i);
+          if (!m) { toast('😅', 'That code looks off', 'It should look like ABC-4T.'); return; }
+          const oppPct = parseInt(m[2], 36);
+          if (Number.isNaN(oppPct)) { toast('😅', 'That code looks off', 'Try again.'); return; }
+          toast(oppPct > pct ? '😤' : '🏆', oppPct > pct ? `${m[1]} wins: ${oppPct}% vs your ${pct}%` : `You win: ${pct}% vs ${oppPct}%!`,
+            oppPct > pct ? 'Rematch!' : 'Send them a rematch challenge!');
+        } }, 'Compare'))) : null,
+    el('p', { style: 'color:var(--muted);font-size:.85rem;margin-top:10px' },
+      `${S.streakDays}-day streak going · ${S.streakDays > 0 ? "tomorrow's Daily Challenge is ready 🔥" : 'start a streak tomorrow 🔥'}`));
+  wrap.append(card);
   quiz = null;
 }
 
@@ -985,6 +1456,13 @@ function renderQuizResult(wrap) {
    ===================================================================== */
 let boss = null;
 const BOSS_FACES = ['😤', '😟', '😌', '😎'];
+const MASTERY_STALE_MS = 7 * 864e5; // mastered benchmarks get spot-checked weekly
+
+function masteryStale(code) {
+  const m = masteryOf(code);
+  if (!m.done) return false;
+  return !m.last || Date.now() - m.last > MASTERY_STALE_MS;
+}
 
 VIEWS.boss = () => {
   const wrap = el('div');
@@ -995,13 +1473,15 @@ VIEWS.boss = () => {
       el('p', { class: 'section-sub' }, 'Every civics benchmark is a mini-boss. Answer 2 questions in a row correctly to defeat it — one miss and the boss heals. Defeat all 40 to become the Constitution Master!')));
 
   const doneCount = Object.values(S.mastery).filter(m => m.done).length;
-  wrap.append(el('p', { class: 'boss-progress', style: 'text-align:center' }, `Defeated: ${doneCount} / ${Object.keys(DATA.practice).length}`));
+  const staleCount = Object.keys(DATA.practice).filter(masteryStale).length;
+  wrap.append(el('p', { class: 'boss-progress', style: 'text-align:center' },
+    `Defeated: ${doneCount} / ${Object.keys(DATA.practice).length}` + (staleCount ? ` · 🕰️ ${staleCount} need a spot check` : '')));
 
   const grid = el('div', { class: 'boss-grid' });
   Object.keys(DATA.practice).forEach(code => {
     const m = masteryOf(code);
-    const face = m.done ? BOSS_FACES[3] : m.streak === 1 ? BOSS_FACES[2] : m.streak < 0 || (m.seen && !m.done) ? BOSS_FACES[1] : BOSS_FACES[0];
-    grid.append(el('div', { class: 'boss-tile ' + (m.done ? 'mastered' : m.streak === 1 ? 'almost' : m.seen ? 'hurt' : '') },
+    const face = masteryStale(code) ? '🕰️' : m.done ? BOSS_FACES[3] : m.streak === 1 ? BOSS_FACES[2] : m.streak < 0 || (m.seen && !m.done) ? BOSS_FACES[1] : BOSS_FACES[0];
+    grid.append(el('button', { class: 'boss-tile ' + (masteryStale(code) ? 'stale' : m.done ? 'mastered' : m.streak === 1 ? 'almost' : m.seen ? 'hurt' : ''), title: bossTitle(code) + ' — tap to battle!', onclick: () => { beep('click'); boss = { live: true, manual: code, queue: [code], used: {}, current: null, answered: false }; nextBossQuestion(); } },
       el('span', { class: 'face' }, face),
       el('span', null, code.replace('SS.7.CG.', ''))));
   });
@@ -1022,24 +1502,55 @@ VIEWS.boss = () => {
 function startBossBattle() {
   const all = Object.keys(DATA.practice);
   const remaining = all.filter(b => !masteryOf(b).done);
-  boss = { live: true, queue: shuffle(remaining.length ? remaining : all), current: null, answered: false };
+  const stale = all.filter(masteryStale);
+  boss = {
+    live: true,
+    queue: shuffle(remaining.length ? remaining : stale.length ? stale : all),
+    used: {},               // bench -> set of question prompts used this battle (anti-repeat)
+    current: null, answered: false
+  };
   nextBossQuestion();
 }
+
+/* boss identity: name + taunt per benchmark */
+function bossTitle(code) {
+  const t = DATA.study.flatMap(u => u.topics).find(x => x.code === code);
+  return t ? t.title : code;
+}
+const BOSS_TAUNTS = [
+  '"Nothing gets past me!"', '"You call THAT studying?"', '"Good luck — you\'ll need it."',
+  '"I\'ve flunked better students than you."', '"Two in a row? Ha!"', '"My HP says otherwise."',
+  '"Come back with a textbook."', '"Is that your final answer?"'
+];
+function bossTaunt(code) { return BOSS_TAUNTS[(code.charCodeAt(7) + code.charCodeAt(9)) % BOSS_TAUNTS.length]; }
 
 function nextBossQuestion() {
   if (!boss) return;
   const all = Object.keys(DATA.practice);
-  boss.queue = boss.queue.filter(b => !masteryOf(b).done);
+  if (!boss.manual) boss.queue = boss.queue.filter(b => !masteryOf(b).done);
   if (!boss.queue.length) {
-    boss.live = false;
-    confettiBurst(250);
-    toast('👑', 'ALL BENCHMARKS MASTERED!', 'You are the Constitution Master!', true);
-    showView('boss');
-    return;
+    const stale = all.filter(masteryStale);
+    if (stale.length) {
+      // all defeated — but some mastered benchmarks are stale: run spot checks
+      boss.spot = true;
+      boss.queue = shuffle(stale);
+      toast('🕰️', 'Spot check!', 'Some mastered benchmarks are due for a refresher. One right answer refreshes them.');
+    } else {
+      boss.live = false;
+      confettiBurst(250);
+      toast('👑', 'ALL BENCHMARKS MASTERED!', 'You are the Constitution Master!', true);
+      showView('boss');
+      return;
+    }
   }
   boss.current = boss.queue[0];
-  const list = DATA.practice[boss.current];
-  boss.q = Object.assign({ bench: boss.current }, shuffle(list)[0]);
+  // never serve the same question twice in one battle (kills answer-pattern gaming)
+  const used = boss.used[boss.current] || (boss.used[boss.current] = []);
+  let list = (DATA.practice[boss.current] || []).filter(q => !used.includes(q.prompt));
+  if (!list.length) { boss.used[boss.current] = []; list = DATA.practice[boss.current] || []; }
+  const q = shuffle(list)[0];
+  if (!used.includes(q.prompt)) used.push(q.prompt);
+  boss.q = Object.assign({ bench: boss.current }, q);
   const m = masteryOf(boss.current);
   m.seen = true; S.mastery[boss.current] = m; save();
   bossPlayScreen();
@@ -1055,27 +1566,33 @@ function bossPlayScreen() {
   boss.answered = false;
 
   const remaining = Object.keys(DATA.practice).length - Object.values(S.mastery).filter(m => m.done).length;
+  const bm = masteryOf(q.bench);
+  const hp = bm.done ? 1 : 1 - Math.min(bm.streak || 0, 2) / 2; // spot check = full bar
   wrap.append(
     el('div', { class: 'quiz-hud' },
       el('span', { class: 'pill combo' }, `⚔️ ${q.bench}`),
       el('span', { class: 'pill' }, `🛡️ ${remaining} bosses left`),
-      masteryOf(q.bench).streak ? el('span', { class: 'pill' }, `🔥 streak ${masteryOf(q.bench).streak}/2`) : null));
-
-  const choices = el('div', { class: 'choices' });
-  wrap.append(el('div', { class: 'q-card' },
+      bm.streak && !bm.done ? el('span', { class: 'pill' }, `🔥 streak ${bm.streak}/2`) : null),
+    el('div', { class: 'boss-head' },
+      el('div', { class: 'boss-name' }, `${bm.done && !masteryStale(q.bench) ? 'Elite ' : ''}${bossTitle(q.bench)}`),
+      el('p', { class: 'boss-taunt' }, bossTaunt(q.bench)),
+      el('div', { class: 'boss-hp' }, el('div', { class: 'hp-fill', style: `transform:scaleX(${hp})` }))),
+    el('div', { class: 'q-card' },
     el('span', { class: 'q-topic-chip' }, `Boss: ${q.bench}`),
     el('p', { class: 'q-prompt' }, q.prompt),
-    choices),
+    (() => {
+      const choices = el('div', { class: 'choices' });
+      q.shuffled = shuffle(q.choices.map((text, i) => ({ text, i })));
+      q.shuffled.forEach((c, pos) => {
+        const btn = el('button', { class: 'choice' },
+          el('span', { class: 'key' }, String(pos + 1)), el('span', null, c.text));
+        btn.addEventListener('click', () => answerBoss(btn, c.i, q));
+        choices.append(btn);
+      });
+      return choices;
+    })()),
     el('div', { class: 'quiz-actions', id: 'quiz-actions' }));
   app.append(wrap);
-
-  q.shuffled = shuffle(q.choices.map((text, i) => ({ text, i })));
-  q.shuffled.forEach((c, pos) => {
-    const btn = el('button', { class: 'choice' },
-      el('span', { class: 'key' }, String(pos + 1)), el('span', null, c.text));
-    btn.addEventListener('click', () => answerBoss(btn, c.i, q));
-    choices.append(btn);
-  });
 }
 
 function answerBoss(btn, choiceIdx, q) {
@@ -1092,19 +1609,28 @@ function answerBoss(btn, choiceIdx, q) {
   });
 
   const m = masteryOf(q.bench);
+  m.last = Date.now();
+  const spot = m.done;
   if (good) {
     S.totalCorrect++;
     m.streak = (m.streak || 0) + 1;
-    addXP(12 + (m.streak >= 2 ? 8 : 0));
+    m.hits = (m.hits || 0) + 1;
+    addXP(spot ? 6 : 12 + (m.streak >= 2 ? 8 : 0));
     beep('correct');
     if (m.streak >= 2 && !m.done) {
       m.done = true;
       boss.queue.shift();
       toast('🛡️', `${q.bench} defeated!`, 'Boss down — next one incoming.');
       confettiBurst(80);
+    } else if (spot) {
+      // already mastered (spot check / practice run) — leave the queue
+      boss.queue.shift();
+      S.spotChecks = (S.spotChecks || 0) + 1;
+      if (boss.manual) toast('✅', 'Practice run complete!', 'Benchmark refreshed.');
     }
   } else {
     m.streak = 0;
+    m.miss = (m.miss || 0) + 1;
     beep('wrong');
   }
   S.mastery[q.bench] = m;
@@ -1118,7 +1644,7 @@ function answerBoss(btn, choiceIdx, q) {
   const next = el('button', { class: 'btn gold', onclick: () => nextBossQuestion() },
     good && m.done ? 'Next boss →' : good ? 'Strike again →' : 'Retry the boss →');
   actions.append(next);
-  next.focus();
+  next.focus({ preventScroll: true });
 }
 
 /* =====================================================================
@@ -1328,6 +1854,164 @@ VIEWS.notes = () => {
   return wrap;
 };
 
+/* ---------------- weak spots & backup ---------------- */
+function weakestBenchmarks(n = 3) {
+  return Object.keys(DATA.practice)
+    .map(code => {
+      const m = masteryOf(code);
+      const weakness = (!m.done ? 1 : 0) + (m.miss || 0) * 0.2 + (!m.seen ? 0.3 : 0) - (m.hits || 0) * 0.05;
+      const topic = DATA.study.flatMap(u => u.topics).find(t => t.code === code);
+      return { code, title: topic ? topic.title : code, weakness, done: m.done };
+    })
+    .sort((a, b) => b.weakness - a.weakness)
+    .slice(0, n);
+}
+
+function practiceWeakSpots() {
+  const list = weakestBenchmarks(3).map(w => 'SS.7.CG.' + w.code.replace('SS.7.CG.', ''));
+  if (!list.length) return;
+  quizConfig = { scope: 'custom', benches: list, count: 6 };
+  startQuiz();
+  showView('quiz');
+}
+
+function printReportCard() {
+  const lv = levelInfo();
+  const rows = DATA.study.map((u, i) => {
+    const pct = unitMasteryPct(i);
+    return `<tr><td style="padding:6px 10px;border-bottom:1px solid #ddd">${i + 1}. ${esc(u.title)}</td><td style="padding:6px 10px;border-bottom:1px solid #ddd;font-weight:bold;color:${pct >= 70 ? '#1e9a58' : pct >= 40 ? '#b3831f' : '#b23a48'}">${pct}%</td></tr>`;
+  }).join('');
+  const weak = weakestBenchmarks(3).map(w => `<li>${esc(w.code.replace('SS.7.CG.', ''))} — ${esc(w.title)}</li>`).join('');
+  const html = `<html><head><title>Civics Quest — Progress Report</title></head>
+<body style="font-family:Georgia,serif;max-width:700px;margin:30px auto;color:#17294b">
+<h1 style="border-bottom:3px double #b3831f;padding-bottom:8px">📋 Civics Quest Progress Report</h1>
+<p>Level ${lv.lvl} — <b>${esc(lv.title[0])}</b> · ${S.xp} XP · 🔥 ${S.streakDays}-day streak · ${overallMasteryPct()}% of benchmarks mastered</p>
+<h3>Benchmarks by unit</h3><table style="border-collapse:collapse;width:100%">${rows}</table>
+<h3>Focus areas next</h3><ol>${weak}</ol>
+<p style="color:#777;font-size:.85em">Generated ${new Date().toLocaleString()} · from Civics360-aligned practice · civics-quest</p>
+<script>window.onload=()=>window.print()<\/script>
+</body></html>`;
+  try {
+    const w = window.open('', '_blank');
+    w.document.write(html);
+    w.document.close();
+  } catch { toast('😅', 'Popup blocked', 'Allow pop-ups for this site to print the report.'); }
+}
+
+function printCramSheet(ui) {
+  const u = DATA.study[ui];
+  const topics = u.topics.map(t => `
+    <div style="page-break-inside:avoid;margin-bottom:14px">
+      <h3 style="margin:0 0 2px">[${t.code.replace('SS.7.CG.', '')}] ${esc(t.title)}</h3>
+      <p style="margin:2px 0"><b>Big idea:</b> ${esc(t.summary)}</p>
+      <p style="margin:2px 0"><b>Vocab:</b> ${esc((t.vocabulary || []).map(v => v[0]).join(' · '))}</p>
+      <p style="margin:2px 0"><b>Know this:</b> ${esc(t.question || '')} → <i>${esc(t.answer || '')}</i></p>
+    </div>`).join('');
+  const html = `<html><head><title>Civics Quest — Cram Sheet: ${esc(u.title)}</title></head>
+<body style="font-family:Georgia,serif;max-width:740px;margin:26px auto;color:#17294b">
+<h1 style="border-bottom:3px double #b3831f;padding-bottom:8px">🦅 Cram Sheet — ${esc(u.title)}</h1>
+${topics}
+<p style="color:#777;font-size:.85em">From Civics360-aligned study materials · civics-quest</p>
+<script>window.onload=()=>window.print()<\/script>
+</body></html>`;
+  try {
+    const w = window.open('', '_blank');
+    w.document.write(html);
+    w.document.close();
+  } catch { toast('😅', 'Popup blocked', 'Allow pop-ups for this site to print the cram sheet.'); }
+}
+
+/* ---------------- progress backup (export / import) ---------------- */
+function backupExport() {
+  try {
+    const payload = JSON.stringify({ quest: 1, date: new Date().toISOString(), state: S });
+    const code = btoa(unescape(encodeURIComponent(payload)));
+    const ta = $('#backup-paste');
+    if (ta) ta.value = code;
+    try {
+      const blob = new Blob([payload], { type: 'application/json' });
+      const a = el('a', { href: URL.createObjectURL(blob), download: 'civics-quest-progress.json' });
+      window.document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      toast('⬇️', 'Progress exported!', 'Save the JSON file — or copy the backup code below.');
+    } catch {
+      toast('📋', 'Backup code ready!', 'Copy the code below to move your progress.');
+    }
+  } catch { toast('😅', 'Export failed', 'Your browser blocked downloads.'); }
+}
+
+function backupImport(code) {
+  try {
+    let raw = String(code || '').trim();
+    if (!raw) { toast('😅', 'Nothing to import', 'Pick a file or paste a backup code first.'); return; }
+    if (!raw.startsWith('{')) raw = decodeURIComponent(escape(atob(raw)));
+    const data = JSON.parse(raw);
+    const state = data.state || data;
+    if (!state || typeof state !== 'object' || typeof state.xp !== 'number') throw new Error('bad shape');
+    S = Object.assign(defaultState(), state);
+    if (!S.notes || typeof S.notes !== 'object') S.notes = {};
+    if (!S.cardBoxes || typeof S.cardBoxes !== 'object') S.cardBoxes = {};
+    save();
+    renderHUD();
+    showView('home');
+    toast('✅', 'Progress restored!', `Level ${levelInfo().lvl} · ${S.xp} XP is back.`);
+  } catch {
+    toast('❌', 'Import failed', 'That backup code or file is not valid.');
+  }
+}
+
+/* ---------------- challenge links (async versus) ---------------- */
+function mulberry32(seedNum) {
+  return function () {
+    seedNum |= 0; seedNum = seedNum + 0x6D2B79F5 | 0;
+    let t = Math.imul(seedNum ^ seedNum >>> 15, 1 | seedNum);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function strHash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+function startChallengeQuiz(seed) {
+  if (!dataReady) { setTimeout(() => startChallengeQuiz(seed), 300); return; }
+  const rnd = mulberry32(strHash(seed || 'x'));
+  const pool = allQuestions.filter(q => !q.official);
+  const idxs = pool.map((_, i) => i);
+  for (let i = idxs.length - 1; i > 0; i--) { // seeded shuffle — same 10 for everyone with the link
+    const j = Math.floor(rnd() * (i + 1));
+    [idxs[i], idxs[j]] = [idxs[j], idxs[i]];
+  }
+  quizConfig = { scope: 'all', count: 10, challenge: seed, lives: 3 };
+  quiz = {
+    live: true, pool: idxs.slice(0, 10).map(i => pool[i]), idx: 0, correct: 0, combo: 0, bestCombo: 0,
+    lives: 3, fast: 0, t0: Date.now(), timerId: null, answered: false, challenge: seed
+  };
+  showView('quiz');
+  renderQuizPlay();
+  toast('⚔️', 'Friend challenge loaded!', 'Same 10 questions they took — good luck!');
+}
+
+/* ---------------- season: Christmas (Dec 10 – Jan 6) ---------------- */
+let xmasToastDone = false;
+function xmasCheck() {
+  const now = new Date();
+  const active = (now.getMonth() === 11 && now.getDate() >= 10) || (now.getMonth() === 0 && now.getDate() <= 6);
+  if (!active) return;
+  document.body.classList.add('xmas');
+  const layer = el('div', { class: 'snow-layer', 'aria-hidden': 'true' });
+  for (let i = 0; i < 34; i++) {
+    const f = el('span', { class: 'flake' }, ['❄', '❅', '•'][i % 3]);
+    f.style.left = (Math.random() * 100) + '%';
+    f.style.fontSize = (8 + Math.random() * 12) + 'px';
+    f.style.animationDuration = (7 + Math.random() * 9) + 's';
+    f.style.animationDelay = (-Math.random() * 12) + 's';
+    layer.append(f);
+  }
+  document.body.append(layer);
+}
+function spawnSnow() { xmasCheck(); }
+
 /* =====================================================================
    VIEW: STUDYMEGL — random study-buddy matchmaking
    Real people only: visitors connect browser-to-browser over WebRTC
@@ -1418,7 +2102,7 @@ function meglCaptchaInput(e) {
 
 function meglNickname() {
   if (!S.nickname) {
-    S.nickname = MEGL_NAME_ROOTS[Math.floor(Math.random() * MEGL_NAME_ROOTS.length)] + (10 + Math.floor(Math.random() * 90));
+    S.nickname = meglRandomNick();
     save();
   }
   return S.nickname;
@@ -1450,6 +2134,7 @@ function meglRender() {
   else if (meglPhaseState === 'searching' || meglPhaseState === 'waiting') meglRenderSearching();
   else if (meglPhaseState === 'chatting') meglRenderChat();
   else if (meglPhaseState === 'error') meglRenderError();
+  else if (meglPhaseState === 'report') meglRenderReport();
   else meglRenderEnded();
   if (meglPhaseState === 'chatting') {
     const inp = $('#megl-input');
@@ -1484,7 +2169,7 @@ function meglRenderIdle() {
     el('div', { style: 'display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:16px' },
       el('label', { style: 'display:grid;gap:4px;font-size:.8rem;font-weight:800;color:var(--muted)' }, 'Your nickname',
         el('input', { id: 'megl-nick', maxlength: '20', value: meglNickname(), style: 'padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;width:200px',
-          onchange: e => { const v = e.target.value.trim().slice(0, 20); if (v) { S.nickname = v; save(); } else e.target.value = meglNickname(); } })),
+          onchange: e => { const v = meglSanitizeNick(e.target.value); if (v) { S.nickname = v; save(); } e.target.value = S.nickname; } })),
       el('button', { class: 'btn gold big', id: 'megl-find-btn', disabled: meglVerified ? null : '', title: meglVerified ? '' : 'Solve the human check first', onclick: meglBegin }, '🔍 Find my study buddy')),
     meglVerified
       ? el('p', { style: 'margin:12px 0 0;font-weight:800;color:var(--green-dark)' }, '✅ Human check passed — you\'re good to go!')
@@ -1531,6 +2216,7 @@ function meglRenderChat() {
         el('strong', { style: 'font-size:1.05rem' }, b.name),
         el('div', { style: 'color:var(--muted);font-size:.82rem;font-weight:700' },
           el('span', { class: 'live-dot' }), `Level ${b.level ?? '?'} · direct browser-to-browser`)),
+      el('button', { class: 'megl-emoji', title: 'Report this buddy and end the chat', onclick: meglReport }, '🚩'),
       el('button', { class: 'btn red', onclick: meglLeave }, 'Leave')),
     meglQuiz ? meglQuizCard() : null,
     el('div', { class: 'megl-log', id: 'megl-log' },
@@ -1579,22 +2265,45 @@ function meglBegin() {
     if (inp) inp.focus();
     return;
   }
-  if (typeof Peer === 'undefined') {
-    toast('😢', 'Matchmaking unavailable', 'The StudyMegl service could not load. Check your internet connection and refresh the page.');
+  meglEnsurePeerLib(() => {
+    const nickInput = $('#megl-nick');
+    if (nickInput) {
+      const v = nickInput.value.trim().slice(0, 20);
+      if (v) { S.nickname = v; save(); }
+    }
+    meglChat = []; meglQuiz = null;
+    meglStatus = 'Connecting to matchmaking…';
+    meglStartTs = Date.now();
+    meglAttempts = 0;
+    meglPhaseState = 'searching';
+    meglRender();
+    meglAttemptClaim();
+  });
+}
+
+/* PeerJS is only needed for StudyMegl — load it on demand (~50 KB saved for
+   everyone who never opens the Meet tab) */
+function meglEnsurePeerLib(cb) {
+  if (typeof Peer !== 'undefined') { cb(); return; }
+  if (window.__peerLibLoading) {
+    const iv = setInterval(() => {
+      if (typeof Peer !== 'undefined') { clearInterval(iv); cb(); }
+    }, 100);
     return;
   }
-  const nickInput = $('#megl-nick');
-  if (nickInput) {
-    const v = nickInput.value.trim().slice(0, 20);
-    if (v) { S.nickname = v; save(); }
-  }
-  meglChat = []; meglQuiz = null;
-  meglStatus = 'Connecting to matchmaking…';
-  meglStartTs = Date.now();
-  meglAttempts = 0;
-  meglPhaseState = 'searching';
-  meglRender();
-  meglAttemptClaim();
+  window.__peerLibLoading = true;
+  meglStatus = 'Loading the matchmaking library…';
+  meglUpdateStatus();
+  const s = document.createElement('script');
+  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js';
+  s.onload = () => { window.__peerLibLoading = false; cb(); };
+  s.onerror = () => {
+    window.__peerLibLoading = false;
+    meglStatus = 'Could not load the matchmaking library. Check your internet and try again.';
+    meglUpdateStatus();
+    toast('😢', 'Matchmaking unavailable', 'The StudyMegl service could not load. Check your internet connection and refresh the page.');
+  };
+  document.head.append(s);
 }
 
 /* Map PeerJS error types to plain-English status messages */
@@ -1694,7 +2403,7 @@ function meglDialWaiter() {
     } else if (d && d.t === 'match') {
       done = true;
       clearTimeout(failTimer);
-      meglStartSession(conn, 'guest', { name: String(d.name || 'Study buddy').slice(0, 20), level: +d.level || null, avatar: d.avatar });
+      meglStartSession(conn, 'guest', { name: meglSanitizeNick(String(d.name || '')), level: +d.level || null, avatar: d.avatar });
     } else if (d && d.t === 'busy') {
       fail('Queue busy — retrying…', 'busy');
     }
@@ -1724,7 +2433,7 @@ function meglOnIncoming(conn) {
   conn.on('data', d => {
     if (d && d.t === 'hello' && meglPhaseState === 'waiting') {
       try { conn.send({ t: 'match', name: meglNickname(), level: levelInfo().lvl, avatar: meglAvatar() }); } catch {}
-      meglStartSession(conn, 'host', { name: String(d.name || 'Study buddy').slice(0, 20), level: +d.level || null });
+      meglStartSession(conn, 'host', { name: meglSanitizeNick(String(d.name || '')), level: +d.level || null });
     } else if (d && d.t === 'hello') {
       busy();
     }
@@ -1757,6 +2466,7 @@ function meglStartSession(conn, role, buddy) {
   meglAttempts = 0;
   meglDialFails = 0;
   meglPhaseState = 'chatting';
+  meglChat.push({ who: 'sys', text: '🛡️ No personal info (real name, school, phone, socials). Be kind — use 🚩 to report anything that feels wrong.' });
   meglChat.push({ who: 'sys', text: `Matched with ${meglSession.buddy.name}! Say hi 👋 and try 🎲 Quiz them.` });
   meglRender();
   unlock('buddy1');
@@ -1773,7 +2483,7 @@ function meglOnData(d) {
       try { meglSession.conn.send({ t: 'pong' }); } catch {}
       break;
     case 'msg': {
-      const text = String(d.text || '').slice(0, 500);
+      const text = meglMaskText(String(d.text || '').slice(0, 500));
       if (!text) break;
       meglChat.push({ who: 'them', text, ts: Date.now() });
       if (meglChat.length > 200) meglChat.shift();
@@ -1799,12 +2509,93 @@ function meglOnData(d) {
       beep('click');
       break;
     case 'quizAnswer':
-      if (meglQuiz) { meglQuiz.theirPick = d.pick; meglReveal(); }
+      if (meglQuiz) { meglQuiz.theirPick = d.pick; meglMaybeReveal(); }
+      break;
+    case 'reveal':
+      if (meglQuiz) meglApplyReveal(d.correctPos, d.explanation);
       break;
     case 'bye':
       meglEnded('Your buddy said goodbye. 👋');
       break;
+    case 'flag':
+      meglEnded('Your buddy flagged this chat and left. If anything felt wrong, tell a trusted adult — you did nothing wrong.');
+      break;
   }
+}
+
+/* ---------------- safety: content filter & report ----------------
+   Outgoing: block profanity and anything that looks like personal info
+   (emails, phone numbers, links). Incoming: mask the same categories so a
+   rule-bending buddy can't spray them into the chat. */
+const MEGL_BANNED_WORDS = [
+  'ass', 'arse', 'asshole', 'bastard', 'bitch', 'bollocks', 'boobs', 'bullshit',
+  'cunt', 'dick', 'dumbass', 'fag', 'faggot', 'fuck', 'fucking', 'goddamn',
+  'hell', 'hoe', 'horny', 'kys', 'nigga', 'nigger', 'penis', 'porn', 'pussy',
+  'rape', 'retard', 'sex', 'shit', 'slut', 'twat', 'vagina', 'whore', 'wtf'
+];
+const MEGL_BANNED_RE = MEGL_BANNED_WORDS
+  .map(w => new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i'));
+const MEGL_PII_RE = [
+  /[\w.+-]+@[\w-]+\.[\w.-]+/,                       // email
+  /(https?:\/\/|www\.)\S*/i,                       // link (even a bare scheme)
+  /\b[\w-]{2,}\.(com|net|org|edu|gov|io|link|xyz|me|gg)\b/i, // bare domain
+  /\b\(?(\d{3})\)?[-. ]?(\d{3})[-. ]?(\d{4})\b/,    // phone number
+  /\bsnap(chat)?\b|\binsta(gram)?\b|\bdiscord\b|\btiktok\b/i // social handles bait
+];
+const MEGL_PII_LABEL = '[hidden — no personal info]';
+
+function meglCheckText(text) {
+  const t = String(text || '');
+  const pii = MEGL_PII_RE.some(re => re.test(t));
+  const prof = MEGL_BANNED_RE.some(re => re.test(t));
+  return { blocked: pii || prof, pii, prof };
+}
+
+function meglMaskText(text) {
+  let t = String(text || '');
+  MEGL_PII_RE.forEach(re => { t = t.replace(new RegExp(re.source, 'gi'), MEGL_PII_LABEL); });
+  MEGL_BANNED_RE.forEach(re => { t = t.replace(new RegExp(re.source, 'gi'), m => '▅'.repeat(Math.max(3, m.length))); });
+  return t;
+}
+
+function meglSanitizeNick(v) {
+  let n = String(v || '').replace(/[^A-Za-z0-9 _-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+  if (!n || MEGL_BANNED_RE.some(re => re.test(n))) n = meglRandomNick();
+  return n;
+}
+function meglRandomNick() {
+  return MEGL_NAME_ROOTS[Math.floor(Math.random() * MEGL_NAME_ROOTS.length)] + (10 + Math.floor(Math.random() * 90));
+}
+
+/* report flow: flag the chat, end it, and hand the student a summary to show
+   a trusted adult */
+let meglReportInfo = null;
+function meglReport() {
+  const buddy = meglSession ? meglSession.buddy.name : 'Unknown';
+  const log = meglChat.slice(-30).map(m => `[${m.who === 'me' ? 'you' : m.who === 'them' ? 'them' : 'system'}] ${m.text}`).join('\n');
+  if (meglSession) { try { meglSession.conn.send({ t: 'flag' }); } catch {} }
+  meglReportInfo = { buddy, when: new Date().toLocaleString(), log };
+  meglCleanup();
+  meglPhaseState = 'report';
+  meglRender();
+  beep('wrong');
+}
+
+function meglRenderReport() {
+  const r = meglReportInfo || { buddy: 'Unknown', when: '', log: '' };
+  meglEl.append(el('div', { class: 'card result-card' },
+    el('span', { class: 'result-emoji' }, '🚩'),
+    el('h2', null, 'Report filed — chat ended'),
+    el('p', { style: 'color:var(--muted);font-weight:600;max-width:36rem;margin:8px auto' },
+      'You did the right thing by reporting. Now do one more: tell a trusted adult (a parent, teacher, or school counselor) today. You can show them this summary.'),
+    el('div', { class: 'megl-report-box' },
+      el('strong', null, `Buddy: ${r.buddy}`),
+      el('div', { style: 'color:var(--muted);font-size:.82rem' }, `Ended: ${r.when}`),
+      el('pre', null, r.log || '(no messages)')),
+    el('p', { style: 'font-size:.85rem;color:var(--muted)' }, 'If anyone is pressuring you for personal info or making you uncomfortable online, you can also reach Kidsafe/Childhelp at 1-800-422-4453 (US).'),
+    el('div', { class: 'result-actions' },
+      el('button', { class: 'btn gold', onclick: () => { meglPhaseState = 'idle'; meglRender(); } }, '🔍 Find another buddy'),
+      el('button', { class: 'btn ghost', onclick: () => { meglPhaseState = 'idle'; meglRender(); } }, 'Back'))));
 }
 
 /* ---------------- send cooldown (anti-spam) ----------------
@@ -1877,6 +2668,20 @@ function meglSendText(text) {
   const rem = meglCooldownRemaining();
   if (rem > 0) { meglShowCooldownBlock(rem); return false; }
   const t = String(text).slice(0, 400);
+  const chk = meglCheckText(t);
+  if (chk.blocked) {
+    const hint = $('#megl-cd-hint');
+    if (hint) {
+      hint.hidden = false;
+      hint.textContent = chk.pii
+        ? '🛡️ Blocked: never send personal info (real name, school, phone, socials, links).'
+        : '🛡️ Blocked: that word isn\'t allowed here. Keep it kind!';
+    }
+    const btn = $('#megl-send');
+    if (btn) { btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake'); }
+    beep('wrong');
+    return false;
+  }
   meglChat.push({ who: 'me', text: t });
   if (meglChat.length > 200) meglChat.shift();
   try { meglSession.conn.send({ t: 'msg', text: t }); } catch {}
@@ -1920,13 +2725,29 @@ function meglBuildQuestion() {
   };
 }
 
+/* ---------------- quiz each other ----------------
+   Answer privacy: the sender transmits ONLY prompt + choices + bench.
+   correctPos and the explanation stay local; once both players have picked,
+   the sender grades locally and broadcasts the reveal. */
+function meglBuildQuestion() {
+  const q = allQuestions[Math.floor(Math.random() * allQuestions.length)];
+  const shuffled = shuffle(q.choices.map((text, i) => ({ text, i })));
+  return {
+    prompt: q.prompt,
+    choices: shuffled.map(c => c.text),
+    correctPos: shuffled.findIndex(c => c.i === q.answer),
+    explanation: q.explanation,
+    bench: q.bench ? q.bench.replace('SS.7.CG.', '') : ''
+  };
+}
+
 function meglSendQuiz() {
   if (!meglSession) return;
   const rem = meglCooldownRemaining();
   if (rem > 0) { meglShowCooldownBlock(rem); return; }
   const q = meglBuildQuestion();
-  meglQuiz = { q, myPick: null, theirPick: null, revealed: false };
-  try { meglSession.conn.send({ t: 'quiz', q }); } catch {}
+  meglQuiz = { q, qLoc: { correctPos: q.correctPos, explanation: q.explanation }, myPick: null, theirPick: null, revealed: false };
+  try { meglSession.conn.send({ t: 'quiz', q: { prompt: q.prompt, choices: q.choices, bench: q.bench } }); } catch {}
   meglStampCooldown();
   meglRender();
 }
@@ -1935,12 +2756,26 @@ function meglPickAnswer(pos) {
   if (!meglQuiz || meglQuiz.myPick !== null) return;
   meglQuiz.myPick = pos;
   try { meglSession.conn.send({ t: 'quizAnswer', pick: pos }); } catch {}
-  meglReveal();
+  meglMaybeReveal();
 }
 
-function meglReveal() {
+function meglMaybeReveal() {
+  if (!meglQuiz || meglQuiz.myPick === null || meglQuiz.theirPick === null) { meglRender(); return; }
+  if (meglQuiz.qLoc) {
+    // I sent this question — grade locally, then broadcast the answer
+    const reveal = { t: 'reveal', correctPos: meglQuiz.qLoc.correctPos, explanation: meglQuiz.qLoc.explanation || '' };
+    try { meglSession.conn.send(reveal); } catch {}
+    meglApplyReveal(reveal.correctPos, reveal.explanation);
+  } else {
+    // I received this question — wait for the sender's reveal
+    meglRender();
+  }
+}
+
+function meglApplyReveal(correctPos, explanation) {
   if (!meglQuiz || meglQuiz.revealed) return;
-  if (meglQuiz.myPick === null || meglQuiz.theirPick === null) { meglRender(); return; }
+  meglQuiz.q.correctPos = correctPos;
+  meglQuiz.q.explanation = explanation || meglQuiz.q.explanation || '';
   meglQuiz.revealed = true;
   // NOTE: two independent checks — both players can be right on the same question,
   // and both sides must count the other's correct answer the same way.
@@ -2103,15 +2938,19 @@ document.addEventListener('keydown', e => {
   try {
     await loadData();
   } catch (err) {
-    $('#app').append(el('div', { class: 'card', style: 'margin-top:20px' },
-      el('h2', null, '⚠️ Could not load study data'),
-      el('p', null, 'This app loads its question banks with fetch(), which needs a real web server. Open it on GitHub Pages (or run a local server, e.g. `python -m http.server`).'),
-      el('pre', null, String(err))));
+    $('#app').append(el('div', { class: 'card', style: 'margin-top:20px;text-align:center' },
+      el('span', { class: 'result-emoji' }, '🛠️'),
+      el('h2', null, 'Something went wrong'),
+      el('p', null, 'The quest could not load its materials. Check your internet connection, then refresh — it usually fixes itself.'),
+      el('div', { class: 'result-actions', style: 'justify-content:center' },
+        el('button', { class: 'btn gold', onclick: () => location.reload() }, '🔄 Refresh'))));
     return;
   }
   dataReady = true;
   touchDailyStreak();
   checkAchievements();
-  showView(currentView);
+  spawnSnow();
+  if (location.hash && location.hash !== '#') applyHash();
+  else showView('home');
 })();
 
