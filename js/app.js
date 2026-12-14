@@ -372,9 +372,10 @@ let currentHash = '';
 function showView(name, param) {
   if (!AUTH_BYPASS) {
     const signedIn = currentEmail();
+    const acct = signedIn ? (accountsDB()[signedIn] || {}) : null;
     if (!signedIn && name !== 'auth') name = 'auth'; // account gate
-    else if (signedIn && mailEndpoint() && !accountVerified() && !accountSkippedVerify() && name !== 'auth' && name !== 'settings') name = 'auth'; // email verification gate
-    if (name === 'auth' && signedIn && authMode !== 'verify' && mailEndpoint() && !accountVerified() && !accountSkippedVerify()) authMode = 'verify';
+    else if (signedIn && mailEndpoint() && acct && !acct.discord && !acct.emailVerified && !acct.skippedVerify && name !== 'auth' && name !== 'settings') name = 'auth'; // email verification gate (email accounts only)
+    if (name === 'auth' && signedIn && authMode !== 'verify' && acct && !acct.discord && mailEndpoint() && !acct.emailVerified && !acct.skippedVerify) authMode = 'verify';
   }
   currentView = name;
   if (name === 'topics' && param !== undefined && !Number.isNaN(+param)) activeUnit = +param;
@@ -407,6 +408,7 @@ function applyHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const name = parts[0];
   if (name === 'challenge') { startChallengeQuiz(parts[1]); return; }
+  if (name === 'discord-callback') { handleDiscordCallback(parts[1]); return; }
   if (VIEWS[name]) showView(name, parts[1]);
   else showView('home');
 }
@@ -635,6 +637,95 @@ async function sendVerificationEmail(email, code) {
   } catch { return { sent: false, reason: 'network' }; }
 }
 
+/* ---------------- Discord sign-in (OAuth via worker) ----------------
+   Signup/sign-in happens through Discord: real identity, Discord-verified
+   email, and the captcha keeps scripted signups off the site. Requires the
+   OAuth worker (see cloudflare-worker/discord-oauth.js). */
+const OAUTH_ENDPOINT_DEFAULT = '';
+function oauthEndpoint() {
+  try { return localStorage.getItem('cq-oauth-endpoint') || OAUTH_ENDPOINT_DEFAULT; } catch { return OAUTH_ENDPOINT_DEFAULT; }
+}
+let authDiscordProfile = null;
+
+function startDiscordSignIn() {
+  const ep = oauthEndpoint();
+  if (!ep) { toast('😅', 'Discord sign-in not configured', 'The OAuth worker URL needs to be set first.'); return; }
+  window.location.href = ep + '/auth/discord/start?returnUrl=' + encodeURIComponent(location.origin + location.pathname);
+}
+
+async function handleDiscordCallback(ticket) {
+  const ep = oauthEndpoint();
+  let profile = null;
+  try {
+    const r = await fetch(ep + '/auth/discord/whoami?t=' + encodeURIComponent(ticket));
+    if (!r.ok) throw new Error('invalid ticket');
+    profile = await r.json();
+    if (!profile.uid || !String(profile.uid).startsWith('discord:')) throw new Error('bad profile');
+  } catch {
+    toast('❌', 'Discord sign-in failed', 'The sign-in link expired or the service is down. Try again.');
+    showView('auth');
+    return;
+  }
+  authDiscordProfile = profile;
+  const db = accountsDB();
+  if (db[profile.uid]) {
+    // returning Discord user → straight in
+    localStorage.setItem(SESSION_KEY, profile.uid);
+    S = Object.assign(defaultState(), db[profile.uid].state || {});
+    authMode = 'signup';
+    authFinish();
+    return;
+  }
+  // first time on this device → confirm name + captcha, then create
+  authMode = 'discord-confirm';
+  document.body.classList.remove('logged-out');
+  applyTheme();
+  renderHUD();
+  showView('auth');
+  authMsg('Almost done — confirm your name and solve the captcha to create your account.');
+}
+
+function createDiscordAccount() {
+  const p = authDiscordProfile;
+  if (!p) { showView('auth'); return; }
+  const cap = (($('#auth-cap') || {}).value || '').trim().toUpperCase();
+  if (cap !== authCaptchaCode) {
+    authDrawCaptcha();
+    const c = $('#auth-cap'); if (c) c.value = '';
+    return authMsg('Captcha did not match — here is a new code.');
+  }
+  const name = meglSanitizeNick(($('#auth-name') || {}).value || p.name);
+  const db = accountsDB();
+  if (db[p.uid]) {
+    localStorage.setItem(SESSION_KEY, p.uid);
+    S = Object.assign(defaultState(), db[p.uid].state || {});
+    authFinish();
+    return;
+  }
+  let state = defaultState();
+  try { // adopt unclaimed device progress
+    const legacy = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (legacy && typeof legacy === 'object' && !legacy.__claimed) {
+      state = Object.assign(defaultState(), legacy);
+      legacy.__claimed = true;
+      localStorage.setItem(SAVE_KEY, JSON.stringify(legacy));
+    }
+  } catch {}
+  state.nickname = state.nickname || name;
+  db[p.uid] = {
+    uid: p.uid, name, discord: true, discordName: p.name,
+    email: p.email || '', emailVerified: !!p.email,
+    avatarUrl: p.avatar ? `https://cdn.discordapp.com/avatars/${p.uid.replace('discord:', '')}/${p.avatar}.png` : '',
+    createdAt: Date.now(), state
+  };
+  writeAccounts(db);
+  localStorage.setItem(SESSION_KEY, p.uid);
+  S = state;
+  authDiscordProfile = null;
+  authMode = 'signup';
+  authFinish();
+}
+
 function accountsDB() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)) || {}; } catch { return {}; } }
 function writeAccounts(db) { try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(db)); } catch {} }
 function currentEmail() {
@@ -847,8 +938,12 @@ async function authDelete() {
   const db = accountsDB();
   const acct = db[email];
   if (!acct) { authLogout(); return; }
-  const hash = await hashPassword(pw, acct.salt);
-  if (hash !== acct.hash) return authMsg('Wrong password — account not deleted.', false) || toast('❌', 'Wrong password', 'Account not deleted.');
+  if (acct.discord) {
+    if (pw.trim().toUpperCase() !== 'DELETE') return toast('❌', 'Type DELETE to confirm', 'Discord accounts have no password — type DELETE in the box to erase this account.');
+  } else {
+    const hash = await hashPassword(pw, acct.salt);
+    if (hash !== acct.hash) return toast('❌', 'Wrong password', 'Account not deleted.');
+  }
   delete db[email];
   writeAccounts(db);
   authLogout();
@@ -863,6 +958,36 @@ VIEWS.auth = () => {
     el('p', { style: 'color:var(--muted);font-size:.9rem;margin:0 0 14px' },
       'Accounts keep your XP, mastery, streaks and notes separate — and a captcha keeps the bots out.'));
 
+  if (authMode === 'discord-confirm' && authDiscordProfile) {
+    card.append(
+      el('div', { class: 'auth-field' },
+        el('div', { style: 'font-weight:800;font-size:.92rem' }, `Signed in via Discord as ${authDiscordProfile.name}`),
+        el('p', { style: 'color:var(--muted);font-size:.82rem;margin:2px 0 8px' }, 'Confirm your display name and solve the captcha to create your account.')),
+      el('div', { class: 'auth-field' },
+        el('input', { id: 'auth-name', maxlength: '20', placeholder: 'Display name', value: meglSanitizeNick(authDiscordProfile.name) })),
+      el('div', { class: 'megl-captcha', id: 'auth-captcha-wrap' },
+        el('canvas', { id: 'auth-captcha', width: '190', height: '58' }),
+        el('button', { class: 'megl-emoji', onclick: () => { authDrawCaptcha(); const c = $('#auth-cap'); if (c) c.value = ''; } }, '🔄'),
+        el('input', { id: 'auth-cap', maxlength: '5', placeholder: 'CODE', autocomplete: 'off', style: 'width:120px;letter-spacing:3px;text-transform:uppercase;font-weight:800' })),
+      el('p', { id: 'auth-msg', class: 'auth-msg err', hidden: true }),
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => createDiscordAccount() }, '🎮 Create account & play'));
+    wrap.append(card);
+    setTimeout(authDrawCaptcha, 0);
+    return wrap;
+  }
+
+  if (oauthEndpoint()) {
+    // Discord-first gate: one big button; email/password kept for legacy accounts
+    card.append(
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => startDiscordSignIn() }, '🎮 Continue with Discord'),
+      el('p', { style: 'color:var(--muted);font-size:.82rem;margin:8px 0 0;text-align:center' },
+        'Uses your Discord identity — the email already verified on your Discord account counts, and the captcha keeps bots out.'),
+      el('button', { class: 'btn ghost', style: 'width:100%;margin-top:12px', onclick: () => { authMode = 'login'; showView('auth'); } }, 'Sign in with email & password instead'),
+      el('button', { class: 'btn ghost', style: 'width:100%;margin-top:8px', onclick: () => { authMode = 'signup'; showView('auth'); } }, 'Create an email & password account'));
+    wrap.append(card);
+    return wrap;
+  }
+
   const tabsRow = el('div', { class: 'auth-tabs' },
     el('button', { class: 'auth-tab' + (authMode === 'signup' ? ' active' : ''), onclick: () => { authMode = 'signup'; showView('auth'); } }, 'Create account'),
     el('button', { class: 'auth-tab' + (authMode === 'login' ? ' active' : ''), onclick: () => { authMode = 'login'; showView('auth'); } }, 'Sign in'));
@@ -871,7 +996,7 @@ VIEWS.auth = () => {
   const email = el('input', { id: 'auth-email', type: 'email', placeholder: 'Email (required)', autocomplete: 'email', style: 'width:100%' });
   const msg = el('p', { id: 'auth-msg', class: 'auth-msg err', hidden: true });
 
-  if (authMode === 'signup') {
+  if (authMode === 'signup' && !oauthEndpoint()) {
     card.append(
       el('div', { class: 'auth-field' }, email),
       el('div', { class: 'auth-field' }, el('input', { id: 'auth-name', maxlength: '20', placeholder: 'Display name (what buddies see)' })),
@@ -886,6 +1011,20 @@ VIEWS.auth = () => {
       el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => authSignup() }, '🚀 Create account & play'),
       el('p', { style: 'font-size:.78rem;color:var(--muted);margin:10px 0 0' },
         'Emails and passwords are stored only on this device (hashed, never plain text). No spam, ever — there is nobody to send it.'));
+  } else if (authMode === 'discord-confirm') {
+    // Discord OAuth first-time setup: confirm name + captcha
+    card.append(
+      el('div', { class: 'auth-field' },
+        el('div', { style: 'font-weight:800;font-size:.92rem' }, `Signed in via Discord as ${authDiscordProfile.name}`),
+        el('p', { style: 'color:var(--muted);font-size:.82rem;margin:2px 0 8px' }, 'Confirm your display name and solve the captcha to create your account.')),
+      el('div', { class: 'auth-field' },
+        el('input', { id: 'auth-name', maxlength: '20', placeholder: 'Display name', value: meglSanitizeNick(authDiscordProfile.name) })),
+      el('div', { class: 'megl-captcha', id: 'auth-captcha-wrap' },
+        el('canvas', { id: 'auth-captcha', width: '190', height: '58' }),
+        el('button', { class: 'megl-emoji', onclick: () => { authDrawCaptcha(); const c = $('#auth-cap'); if (c) c.value = ''; } }, '🔄'),
+        el('input', { id: 'auth-cap', maxlength: '5', placeholder: 'CODE', autocomplete: 'off', style: 'width:120px;letter-spacing:3px;text-transform:uppercase;font-weight:800' })),
+      msg,
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => createDiscordAccount() }, '🎮 Create account & play'));
   } else if (authMode === 'verify') {
     // verify the emailed 6-digit code
     card.append(
@@ -989,6 +1128,10 @@ VIEWS.settings = () => {
     el('h3', { style: 'margin:0 0 6px' }, '👤 Account'),
     (() => {
       const acct = accountsDB()[currentEmail()] || {};
+      if (acct.discord) {
+        return el('p', { style: 'color:var(--muted);font-size:.9rem;margin:0 0 10px' },
+          `Signed in with Discord as ${acct.discordName || acct.name} · email on file: ${acct.email || 'none shared'} ✅ (verified by Discord)`);
+      }
       const verifyStatus = !mailEndpoint()
         ? 'device account (no email verification configured)'
         : acct.emailVerified ? '✅ email verified' : acct.skippedVerify ? '⚠️ email not verified yet' : '⚠️ email verification pending';
@@ -997,10 +1140,10 @@ VIEWS.settings = () => {
         `Signed in as ${currentEmail()} · ${verifyStatus}`);
     })(),
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
-      !accountVerified() && mailEndpoint() && !AUTH_BYPASS ? el('button', { class: 'btn gold', onclick: () => { authVerifyEmail = currentEmail(); authMode = 'verify'; showView('auth'); } }, '✉️ Verify email now') : null,
+      (() => { const a = accountsDB()[currentEmail()] || {}; return a.discord ? null : (!accountVerified() && mailEndpoint() && !AUTH_BYPASS ? el('button', { class: 'btn gold', onclick: () => { authVerifyEmail = currentEmail(); authMode = 'verify'; showView('auth'); } }, '✉️ Verify email now') : null); })(),
       el('button', { class: 'btn ghost', onclick: () => authLogout() }, '🔒 Sign out')),
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px' },
-      el('input', { id: 'set-del-pass', type: 'password', placeholder: 'Password to confirm deletion', style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:240px' }),
+      el('input', { id: 'set-del-pass', type: 'password', placeholder: (accountsDB()[currentEmail()] || {}).discord ? 'Type DELETE to confirm' : 'Password to confirm deletion', style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:240px' }),
       el('button', { class: 'btn red', onclick: () => authDelete() }, '🗑️ Delete account'))));
 
   const achs = el('div', { class: 'card', style: 'margin-top:14px' },
