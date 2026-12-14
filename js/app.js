@@ -43,6 +43,7 @@ const defaultState = () => ({
   flashGot: 0, matchBest: null,
   ach: [],                  // achievement ids
   sound: true,
+  nickname: '',
   bestQuizPct: 0, eocBestPct: 0, dailyDone: '',
   unitsVisited: [], dailyXP: 0, dailyDate: ''
 });
@@ -91,7 +92,8 @@ const ACHIEVEMENTS = {
   centurion:      { emoji: '🎯', name: 'Centurion',        desc: '100 total correct answers' },
   explorer:       { emoji: '🗺️', name: 'Explorer',         desc: 'Browse every unit in Topics' },
   eoc80:          { emoji: '🥇', name: 'EOC Ready',         desc: 'Score 80%+ on an official EOC set' },
-  level5:         { emoji: '🌟', name: 'Rising Star',       desc: 'Reach level 5' }
+  level5:         { emoji: '🌟', name: 'Rising Star',       desc: 'Reach level 5' },
+  buddy1:         { emoji: '🤝', name: 'Wingman',           desc: 'Match with a StudyMegl study buddy' }
 };
 
 function unlock(id) {
@@ -1091,6 +1093,469 @@ function answerBoss(btn, choiceIdx, q) {
     good && m.done ? 'Next boss →' : good ? 'Strike again →' : 'Retry the boss →');
   actions.append(next);
   next.focus();
+}
+
+/* =====================================================================
+   VIEW: STUDYMEGL — random study-buddy matchmaking
+   Real people only: visitors connect browser-to-browser over WebRTC
+   (PeerJS data channels). One shared lobby slot acts as the rendezvous;
+   extra seekers poll until the slot frees up.
+   ===================================================================== */
+const LOBBY_ID = 'cq-studymegl-lobby-v1';
+const MEGL_OPTS = () => ({
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+  },
+  debug: 1
+});
+const MEGL_AVATARS = ['🦅', '🗽', '⚖️', '🏛️', '⭐', '🇺🇸', '🎩', '🗳️', '🎒'];
+const MEGL_NAME_ROOTS = ['EagleFan', 'LibertyKid', 'JusticeJr', 'PreamblePro', 'CivicStar', 'BallotBoss', 'CourtKid', 'FreedomFan', 'AmendKid'];
+
+let meglEl = null;
+let meglPhaseState = 'idle';   // idle | searching | waiting | chatting | ended
+let meglPeer = null, meglLobby = null, meglSession = null;
+let meglRetryId = null, meglUiTimer = null;
+let meglStatus = '', meglStartTs = 0, meglEndMsg = '';
+let meglChat = [];
+let meglQuiz = null;
+let meglTypingSent = 0, meglTypingOff = null;
+
+function meglNickname() {
+  if (!S.nickname) {
+    S.nickname = MEGL_NAME_ROOTS[Math.floor(Math.random() * MEGL_NAME_ROOTS.length)] + (10 + Math.floor(Math.random() * 90));
+    save();
+  }
+  return S.nickname;
+}
+function meglAvatar() { return MEGL_AVATARS[Math.floor(Math.random() * MEGL_AVATARS.length)]; }
+
+VIEWS.meet = () => {
+  const wrap = el('div');
+  wrap.append(el('h2', { class: 'section-title' }, '🤝 StudyMegl'),
+    el('p', { class: 'section-sub' }, 'Get paired one-on-one with another real student on this site who clicked the same button and is waiting right now. Text chat over a direct browser-to-browser connection — no accounts, no bots.'));
+  const box = el('div', { id: 'megl-box' });
+  meglEl = box;
+  wrap.append(box);
+  meglRender();
+  return wrap;
+};
+
+function meglRender() {
+  if (!meglEl) return;
+  clearInterval(meglUiTimer);
+  clearTimeout(meglRetryId);
+  const keep = meglPhaseState === 'chatting' && $('#megl-input') ? $('#megl-input').value : '';
+  meglEl.innerHTML = '';
+  if (meglPhaseState === 'idle') meglRenderIdle();
+  else if (meglPhaseState === 'searching' || meglPhaseState === 'waiting') meglRenderSearching();
+  else if (meglPhaseState === 'chatting') meglRenderChat();
+  else meglRenderEnded();
+  if (meglPhaseState === 'chatting') {
+    const inp = $('#megl-input');
+    if (inp && keep) inp.value = keep;
+    const logEl = $('#megl-log');
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+function meglUpdateStatus() { const s = $('#megl-status'); if (s) s.textContent = meglStatus; }
+
+function meglRenderIdle() {
+  meglEl.append(el('div', { class: 'card' },
+    el('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap' },
+      el('span', { style: 'font-size:3.4rem' }, '🤝'),
+      el('div', { style: 'flex:1;min-width:240px' },
+        el('h3', { style: 'margin:0 0 4px' }, 'Find a random study buddy'),
+        el('p', { style: 'margin:0;color:var(--muted)' }, 'Real people only: you are connected straight to another visitor\'s browser (WebRTC). If nobody is waiting yet, you hold the queue spot until someone else taps 🤝.'))),
+    el('div', { style: 'display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:16px' },
+      el('label', { style: 'display:grid;gap:4px;font-size:.8rem;font-weight:800;color:var(--muted)' }, 'Your nickname',
+        el('input', { id: 'megl-nick', maxlength: '20', value: meglNickname(), style: 'padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;width:200px',
+          onchange: e => { const v = e.target.value.trim().slice(0, 20); if (v) { S.nickname = v; save(); } else e.target.value = meglNickname(); } })),
+      el('button', { class: 'btn gold big', onclick: meglBegin }, '🔍 Find my study buddy')),
+    el('div', { class: 'megl-steps' },
+      el('div', { class: 'step' }, el('b', null, '1. Tap the button'), 'You enter the queue (or meet whoever is already waiting).'),
+      el('div', { class: 'step' }, el('b', null, '2. Chat & quiz 🎲'), 'Say hi, trade study tips, and send each other civics questions.'),
+      el('div', { class: 'step' }, el('b', null, '3. Leave anytime'), 'One tap ends the session and frees the queue for the next pair.')),
+    el('p', { style: 'margin:14px 0 0;font-size:.85rem;color:var(--muted)' },
+      '🛡️ Be kind. Never share personal info (real name, school, address, socials). Use Leave anytime — and tell a trusted adult if anything feels off.')));
+}
+
+function meglRenderSearching() {
+  meglEl.append(el('div', { class: 'card', style: 'text-align:center' },
+    el('div', { class: 'megl-radar' },
+      el('span', { class: 'ring' }), el('span', { class: 'ring r2' }), el('span', { class: 'ring r3' }), el('span', { class: 'dot' })),
+    el('h3', null, meglPhaseState === 'waiting' ? "You're in the queue! 🎉" : 'Searching for a study buddy…'),
+    el('p', { style: 'color:var(--muted);font-weight:600', id: 'megl-status' }, meglStatus),
+    el('p', { style: 'font-weight:800', id: 'megl-elapsed' }, fmtTime((Date.now() - meglStartTs) / 1000)),
+    meglPhaseState === 'waiting'
+      ? el('p', { style: 'color:var(--muted);font-size:.9rem' }, 'You hold the queue spot. The moment another student taps 🤝, you get paired automatically — keep this tab open!')
+      : null,
+    el('button', { class: 'btn ghost', onclick: meglCancel }, 'Cancel')));
+  meglUiTimer = setInterval(() => {
+    const t = $('#megl-elapsed');
+    if (t) t.textContent = fmtTime((Date.now() - meglStartTs) / 1000);
+  }, 500);
+}
+
+function meglRenderChat() {
+  const b = meglSession.buddy;
+  meglEl.append(el('div', { class: 'card' },
+    el('div', { class: 'megl-buddy' },
+      el('span', { class: 'megl-avatar' }, b.avatar),
+      el('div', { style: 'flex:1;min-width:160px' },
+        el('strong', { style: 'font-size:1.05rem' }, b.name),
+        el('div', { style: 'color:var(--muted);font-size:.82rem;font-weight:700' },
+          el('span', { class: 'live-dot' }), `Level ${b.level ?? '?'} · direct browser-to-browser`)),
+      el('button', { class: 'btn red', onclick: meglLeave }, 'Leave')),
+    meglQuiz ? meglQuizCard() : null,
+    el('div', { class: 'megl-log', id: 'megl-log' },
+      meglChat.map(m => el('div', { class: 'megl-msg ' + m.who }, m.text))),
+    el('div', { id: 'megl-typing', style: 'margin:6px 2px 0;font-size:.8rem;color:var(--muted);font-weight:700', hidden: !meglSession.theirTyping },
+      el('span', { class: 'typing-dots' }, el('i'), el('i'), el('i')), ` ${b.name} is typing…`),
+    el('div', { class: 'megl-inputrow' },
+      ['👍', '🔥', '😂', '🇺🇸', '🧠'].map(e2 => el('button', { class: 'megl-emoji', onclick: () => meglSendText(e2) }, e2)),
+      el('button', { class: 'megl-emoji', title: 'Send a civics question for you both to answer', onclick: meglSendQuiz }, '🎲 Quiz them'),
+      el('input', { id: 'megl-input', type: 'text', maxlength: '400', placeholder: 'Type a message… (Enter to send)',
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); meglSendFromInput(); } },
+        oninput: meglTypingPing }),
+      el('button', { class: 'btn', onclick: meglSendFromInput }, 'Send'))));
+}
+
+function meglRenderEnded() {
+  meglEl.append(el('div', { class: 'card result-card' },
+    el('span', { class: 'result-emoji' }, '👋'),
+    el('h2', null, 'Session ended'),
+    el('p', { style: 'color:var(--muted);font-weight:600' }, meglEndMsg || 'Your study session ended.'),
+    el('div', { class: 'result-actions' },
+      el('button', { class: 'btn gold', onclick: () => { meglPhaseState = 'idle'; meglRender(); } }, '🔍 Find another buddy'))));
+}
+
+/* ---------------- networking ---------------- */
+function meglBegin() {
+  if (typeof Peer === 'undefined') {
+    toast('😢', 'Matchmaking unavailable', 'The StudyMegl service could not load. Check your internet connection and refresh the page.');
+    return;
+  }
+  const nickInput = $('#megl-nick');
+  if (nickInput) {
+    const v = nickInput.value.trim().slice(0, 20);
+    if (v) { S.nickname = v; save(); }
+  }
+  meglChat = []; meglQuiz = null;
+  meglStatus = 'Connecting to matchmaking…';
+  meglStartTs = Date.now();
+  meglPhaseState = 'searching';
+  meglRender();
+  meglPeer = new Peer(MEGL_OPTS());
+  meglPeer.on('open', () => { if (meglPhaseState === 'searching') meglAttemptClaim(); });
+  meglPeer.on('error', e => {
+    if (meglPhaseState !== 'searching') return;
+    if (e.type === 'peer-unavailable') meglRetry('They just got matched — keep looking…');
+    else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) meglRetry('Network hiccup — retrying…');
+  });
+  meglPeer.on('disconnected', () => { if (meglPeer) { try { meglPeer.reconnect(); } catch {} } });
+}
+
+function meglAttemptClaim() {
+  if (meglPhaseState !== 'searching' || !meglPeer) return;
+  meglStatus = 'Checking the queue…';
+  meglUpdateStatus();
+  if (meglLobby) { try { meglLobby.destroy(); } catch {} meglLobby = null; }
+  let settled = false;
+  const lp = new Peer(LOBBY_ID, MEGL_OPTS());
+  meglLobby = lp;
+  lp.on('open', () => {
+    if (meglPhaseState !== 'searching' || meglLobby !== lp) { try { lp.destroy(); } catch {} return; }
+    settled = true;
+    meglPhaseState = 'waiting';
+    meglStatus = "You're first in the queue!";
+    meglRender();
+  });
+  lp.on('error', err => {
+    if (settled) return;
+    settled = true;
+    if (meglLobby === lp) { try { lp.destroy(); } catch {} meglLobby = null; }
+    if (err && err.type === 'unavailable-id' && meglPhaseState === 'searching') meglDialWaiter();
+    else if (meglPhaseState === 'searching') meglRetry('Matchmaking hiccup — retrying…');
+  });
+  lp.on('disconnected', () => { try { lp.reconnect(); } catch {} });
+  lp.on('connection', conn => meglOnIncoming(conn));
+}
+
+function meglDialWaiter() {
+  if (meglPhaseState !== 'searching' || !meglPeer) return;
+  meglStatus = 'Someone is waiting — connecting…';
+  meglUpdateStatus();
+  let done = false;
+  const conn = meglPeer.connect(LOBBY_ID, { reliable: true });
+  const failTimer = setTimeout(() => fail('Connection too slow — retrying…'), 9000);
+  const fail = msg => {
+    if (done || meglPhaseState !== 'searching') return;
+    done = true;
+    clearTimeout(failTimer);
+    try { conn.close(); } catch {}
+    meglRetry(msg);
+  };
+  conn.on('data', d => {
+    if (done) return;
+    if (d && d.t === 'ready') {
+      try { conn.send({ t: 'hello', name: meglNickname(), level: levelInfo().lvl }); } catch { fail('Connection lost — retrying…'); }
+    } else if (d && d.t === 'match') {
+      done = true;
+      clearTimeout(failTimer);
+      meglStartSession(conn, 'guest', { name: String(d.name || 'Study buddy').slice(0, 20), level: +d.level || null, avatar: d.avatar });
+    } else if (d && d.t === 'busy') {
+      fail('Queue busy — retrying…');
+    }
+  });
+  conn.on('close', () => fail('They just got matched — keep looking…'));
+  conn.on('error', () => fail('Connection hiccup — retrying…'));
+}
+
+function meglOnIncoming(conn) {
+  const busy = () => {
+    try { conn.send({ t: 'busy' }); setTimeout(() => conn.close(), 300); } catch {}
+  };
+  if (meglPhaseState !== 'waiting' || !meglLobby) {
+    conn.on('open', busy);
+    return;
+  }
+  // NOTE: attach the data handler before 'open' — the peer may send its
+  // hello the instant the channel opens, before an open-handler round-trip.
+  conn.on('data', d => {
+    if (d && d.t === 'hello' && meglPhaseState === 'waiting') {
+      try { conn.send({ t: 'match', name: meglNickname(), level: levelInfo().lvl, avatar: meglAvatar() }); } catch {}
+      meglStartSession(conn, 'host', { name: String(d.name || 'Study buddy').slice(0, 20), level: +d.level || null });
+    } else if (d && d.t === 'hello') {
+      busy();
+    }
+  });
+  conn.on('open', () => {
+    if (meglPhaseState !== 'waiting') { busy(); return; }
+    try { conn.send({ t: 'ready' }); } catch {}
+  });
+  conn.on('error', () => {});
+}
+
+function meglStartSession(conn, role, buddy) {
+  clearTimeout(meglRetryId);
+  clearInterval(meglUiTimer);
+  meglSession = {
+    conn, role,
+    buddy: {
+      name: buddy.name || 'Study buddy',
+      level: buddy.level || null,
+      avatar: buddy.avatar || meglAvatar()
+    },
+    theirTyping: false, hb: null, scoreMe: 0, scoreThem: 0
+  };
+  meglChat = [];
+  meglQuiz = null;
+  conn.on('data', d => meglOnData(d));
+  conn.on('close', () => { if (meglPhaseState === 'chatting') meglEnded('Your buddy disconnected.'); });
+  conn.on('error', () => { if (meglPhaseState === 'chatting') meglEnded('Connection problem.'); });
+  meglSession.hb = setInterval(() => { try { conn.send({ t: 'ping' }); } catch {} }, 5000);
+  meglPhaseState = 'chatting';
+  meglChat.push({ who: 'sys', text: `Matched with ${meglSession.buddy.name}! Say hi 👋 and try 🎲 Quiz them.` });
+  meglRender();
+  unlock('buddy1');
+  confettiBurst(100);
+  beep('level');
+  if (currentView !== 'meet') toast('🤝', 'Matched with a study buddy!', 'Open the Meet tab to chat.');
+}
+
+/* ---------------- session data ---------------- */
+function meglOnData(d) {
+  if (!meglSession || !d || typeof d !== 'object') return;
+  switch (d.t) {
+    case 'ping':
+      try { meglSession.conn.send({ t: 'pong' }); } catch {}
+      break;
+    case 'msg': {
+      const text = String(d.text || '').slice(0, 500);
+      if (!text) break;
+      meglChat.push({ who: 'them', text, ts: Date.now() });
+      if (meglChat.length > 200) meglChat.shift();
+      meglSession.theirTyping = false;
+      if (currentView !== 'meet') toast('💬', 'New message!', `${meglSession.buddy.name}: ${text.slice(0, 60)}`);
+      meglRender();
+      beep('click');
+      break;
+    }
+    case 'typing':
+      meglSession.theirTyping = !!d.on;
+      {
+        const t = $('#megl-typing');
+        if (t) t.hidden = !meglSession.theirTyping;
+      }
+      break;
+    case 'quiz':
+      meglQuiz = { q: d.q, myPick: null, theirPick: null, revealed: false };
+      meglRender();
+      toast('🎲', 'Quiz time!', `A ${d.q.bench || 'civics'} question from ${meglSession.buddy.name}`);
+      beep('click');
+      break;
+    case 'quizAnswer':
+      if (meglQuiz) { meglQuiz.theirPick = d.pick; meglReveal(); }
+      break;
+    case 'bye':
+      meglEnded('Your buddy said goodbye. 👋');
+      break;
+  }
+}
+
+function meglSendText(text) {
+  if (!meglSession || !text) return;
+  const t = String(text).slice(0, 400);
+  meglChat.push({ who: 'me', text: t });
+  if (meglChat.length > 200) meglChat.shift();
+  try { meglSession.conn.send({ t: 'msg', text: t }); } catch {}
+  clearTimeout(meglTypingOff);
+  try { meglSession.conn.send({ t: 'typing', on: false }); } catch {}
+  meglRender();
+  beep('click');
+}
+function meglSendFromInput() {
+  const inp = $('#megl-input');
+  if (inp && inp.value.trim()) {
+    meglSendText(inp.value.trim());
+  }
+}
+
+function meglTypingPing() {
+  if (!meglSession) return;
+  const now = Date.now();
+  if (now - meglTypingSent > 1500) {
+    meglTypingSent = now;
+    try { meglSession.conn.send({ t: 'typing', on: true }); } catch {}
+  }
+  clearTimeout(meglTypingOff);
+  meglTypingOff = setTimeout(() => {
+    if (meglSession) { try { meglSession.conn.send({ t: 'typing', on: false }); } catch {} }
+  }, 1800);
+}
+
+/* ---------------- quiz each other ---------------- */
+function meglBuildQuestion() {
+  const q = allQuestions[Math.floor(Math.random() * allQuestions.length)];
+  const shuffled = shuffle(q.choices.map((text, i) => ({ text, i })));
+  return {
+    prompt: q.prompt,
+    choices: shuffled.map(c => c.text),
+    correctPos: shuffled.findIndex(c => c.i === q.answer),
+    explanation: q.explanation,
+    bench: q.bench ? q.bench.replace('SS.7.CG.', '') : ''
+  };
+}
+
+function meglSendQuiz() {
+  if (!meglSession) return;
+  const q = meglBuildQuestion();
+  meglQuiz = { q, myPick: null, theirPick: null, revealed: false };
+  try { meglSession.conn.send({ t: 'quiz', q }); } catch {}
+  meglRender();
+}
+
+function meglPickAnswer(pos) {
+  if (!meglQuiz || meglQuiz.myPick !== null) return;
+  meglQuiz.myPick = pos;
+  try { meglSession.conn.send({ t: 'quizAnswer', pick: pos }); } catch {}
+  meglReveal();
+}
+
+function meglReveal() {
+  if (!meglQuiz || meglQuiz.revealed) return;
+  if (meglQuiz.myPick === null || meglQuiz.theirPick === null) { meglRender(); return; }
+  meglQuiz.revealed = true;
+  if (meglQuiz.myPick === meglQuiz.q.correctPos) {
+    meglSession.scoreMe++;
+    addXP(8);
+    confettiBurst(40);
+  } else if (meglQuiz.theirPick === meglQuiz.q.correctPos) {
+    meglSession.scoreThem++;
+  }
+  meglRender();
+}
+
+function meglQuizCard() {
+  const q = meglQuiz.q;
+  const card = el('div', { class: 'megl-quiz' });
+  card.append(
+    el('strong', null, `🎲 ${q.bench || 'Civics'} challenge — you vs ${meglSession.buddy.name}`),
+    el('p', { style: 'font-weight:600;margin:8px 0' }, q.prompt));
+  if (meglQuiz.revealed) {
+    q.choices.forEach((c, i) => {
+      const isCorrect = i === q.correctPos;
+      const isMine = i === meglQuiz.myPick;
+      const isTheirs = i === meglQuiz.theirPick;
+      let label = c;
+      if (isCorrect) label += ' ✅ correct';
+      if (isMine && !isCorrect) label += ' (you)';
+      if (isTheirs && !isCorrect) label += ` (${meglSession.buddy.name})`;
+      card.append(el('div', { class: 'choice ' + (isCorrect ? 'correct' : isMine ? 'wrong' : '') }, c && label));
+    });
+    if (q.explanation) card.append(el('p', { style: 'margin:8px 0 0;font-size:.9rem' }, q.explanation));
+    card.append(el('p', { style: 'font-weight:800;margin:6px 0 0' },
+      `Score — you: ${meglSession.scoreMe} · ${meglSession.buddy.name}: ${meglSession.scoreThem}`));
+  } else {
+    q.choices.forEach((c, i) => {
+      const btn = el('button', { class: 'choice', disabled: meglQuiz.myPick !== null ? '' : null },
+        el('span', { class: 'key' }, String(i + 1)), el('span', null, c));
+      btn.addEventListener('click', () => meglPickAnswer(i));
+      card.append(btn);
+    });
+    if (meglQuiz.myPick !== null) {
+      card.append(el('p', { style: 'font-weight:700;color:var(--muted);margin:8px 0 0' }, 'Answer locked! Waiting for your buddy…'));
+    }
+  }
+  return card;
+}
+
+/* ---------------- teardown ---------------- */
+function meglCleanup() {
+  clearInterval(meglUiTimer);
+  clearTimeout(meglRetryId);
+  clearTimeout(meglTypingOff);
+  if (meglSession) {
+    clearInterval(meglSession.hb);
+    try { meglSession.conn.close(); } catch {}
+    meglSession = null;
+  }
+  if (meglLobby) { try { meglLobby.destroy(); } catch {} meglLobby = null; }
+  if (meglPeer) { try { meglPeer.destroy(); } catch {} meglPeer = null; }
+  meglQuiz = null;
+}
+
+function meglRetry(msg, delay) {
+  if (meglPhaseState !== 'searching') return;
+  meglStatus = msg || 'Searching…';
+  meglUpdateStatus();
+  clearTimeout(meglRetryId);
+  meglRetryId = setTimeout(meglAttemptClaim, delay || 2000 + Math.random() * 2000);
+}
+
+function meglCancel() {
+  meglCleanup();
+  meglPhaseState = 'idle';
+  meglRender();
+}
+
+function meglLeave() {
+  if (meglSession) { try { meglSession.conn.send({ t: 'bye' }); } catch {} }
+  meglEndMsg = 'You left the study session. 🤝';
+  meglCleanup();
+  meglPhaseState = 'ended';
+  meglRender();
+}
+
+function meglEnded(msg) {
+  meglEndMsg = msg;
+  meglCleanup();
+  meglPhaseState = 'ended';
+  meglRender();
+  beep('wrong');
 }
 
 /* =====================================================================
