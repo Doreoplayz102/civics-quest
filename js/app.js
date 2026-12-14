@@ -337,11 +337,12 @@ VIEWS.home = () => {
 
   const hero = el('div', { class: 'hero-grid' },
     el('div', { class: 'hero-card' },
-      el('h1', null, 'Civics Quest'),
-      el('p', null, `Welcome back, ${lv.title[0]}! Master all 40 civics benchmarks, earn XP, and become the Constitution Master.`),
-      el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' },
+      el('span', { class: 'overline' }, 'Florida Middle-School Civics'),
+      el('h1', null, 'Civics ', el('em', null, 'Quest')),
+      el('p', null, `Welcome back, ${lv.title[0]}. Master all 40 benchmarks, earn your ranks, and become the Constitution Master.`),
+      el('div', { class: 'hero-actions' },
         el('button', { class: 'btn gold big', onclick: () => showView('quiz') }, '⚡ Play a Quiz'),
-        el('button', { class: 'btn big ghost', style: 'background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3)', onclick: () => showView('boss') }, '👑 Boss Battle'))
+        el('button', { class: 'hero-ghost', onclick: () => showView('boss') }, '👑 Boss Battle'))
     ),
     el('div', { class: 'mascot-says' },
       el('span', { class: 'who' }, '🦅 Sam the Eagle says:'),
