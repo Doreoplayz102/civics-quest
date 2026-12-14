@@ -1126,6 +1126,63 @@ let meglChat = [];
 let meglQuiz = null;
 let meglTypingSent = 0, meglTypingOff = null;
 
+/* ---------------- human check (captcha) ----------------
+   Required once per page load before matchmaking can start.
+   Kept in memory only — a refresh asks again. */
+let meglVerified = false;
+let meglCaptchaCode = '';
+
+function meglDrawCaptcha() {
+  const canvas = $('#megl-captcha');
+  if (!canvas) return;
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 — too easy to confuse
+  meglCaptchaCode = Array.from({ length: 5 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  const W = canvas.width = 200, H = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#eef3fc';
+  ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 4; i++) { // squiggle lines
+    ctx.strokeStyle = `hsla(${Math.floor(Math.random() * 360)},70%,55%,.55)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.random() * W, Math.random() * H);
+    ctx.bezierCurveTo(Math.random() * W, Math.random() * H, Math.random() * W, Math.random() * H, Math.random() * W, Math.random() * H);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 5; i++) { // the code
+    ctx.save();
+    ctx.translate(24 + i * 38, H / 2 + (Math.random() * 12 - 6));
+    ctx.rotate((Math.random() - 0.5) * 0.6);
+    ctx.font = 'bold 30px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = `hsl(${Math.floor(Math.random() * 360)},60%,32%)`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(meglCaptchaCode[i], 0, 0);
+    ctx.restore();
+  }
+  for (let i = 0; i < 28; i++) { // noise dots
+    ctx.fillStyle = 'rgba(20,40,80,.28)';
+    ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+  }
+}
+
+function meglCaptchaInput(e) {
+  const v = e.target.value.trim().toUpperCase();
+  if (v === meglCaptchaCode) {
+    meglVerified = true;
+    beep('correct');
+    confettiBurst(30);
+    meglRender();
+  } else if (v.length >= meglCaptchaCode.length) {
+    beep('wrong');
+    const wrap = $('#megl-captcha-wrap');
+    if (wrap) { wrap.classList.remove('shake'); void wrap.offsetWidth; wrap.classList.add('shake'); }
+    e.target.value = '';
+    meglDrawCaptcha();
+  }
+}
+
 function meglNickname() {
   if (!S.nickname) {
     S.nickname = MEGL_NAME_ROOTS[Math.floor(Math.random() * MEGL_NAME_ROOTS.length)] + (10 + Math.floor(Math.random() * 90));
@@ -1149,8 +1206,12 @@ VIEWS.meet = () => {
 function meglRender() {
   if (!meglEl) return;
   clearInterval(meglUiTimer);
+  clearInterval(meglCdTimer);
+  meglCdTimer = null;
   clearTimeout(meglRetryId);
-  const keep = meglPhaseState === 'chatting' && $('#megl-input') ? $('#megl-input').value : '';
+  const oldInp = $('#megl-input');
+  const hadFocus = !!(oldInp && window.document.activeElement === oldInp);
+  const keep = meglPhaseState === 'chatting' && oldInp ? oldInp.value : '';
   meglEl.innerHTML = '';
   if (meglPhaseState === 'idle') meglRenderIdle();
   else if (meglPhaseState === 'searching' || meglPhaseState === 'waiting') meglRenderSearching();
@@ -1159,12 +1220,26 @@ function meglRender() {
   else meglRenderEnded();
   if (meglPhaseState === 'chatting') {
     const inp = $('#megl-input');
-    if (inp && keep) inp.value = keep;
+    if (inp) {
+      if (keep) inp.value = keep;
+      if (hadFocus) { // restore typing position after quiz inserts etc.
+        inp.focus();
+        try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {}
+      }
+    }
     const logEl = $('#megl-log');
     if (logEl) logEl.scrollTop = logEl.scrollHeight;
   }
 }
 function meglUpdateStatus() { const s = $('#megl-status'); if (s) s.textContent = meglStatus; }
+
+/* append one bubble without a full re-render so typing is never interrupted */
+function meglAppendMsg(m) {
+  const log = $('#megl-log');
+  if (!log) { meglRender(); return; }
+  log.append(el('div', { class: 'megl-msg ' + m.who }, m.text));
+  log.scrollTop = log.scrollHeight;
+}
 
 function meglRenderIdle() {
   meglEl.append(el('div', { class: 'card' },
@@ -1177,13 +1252,24 @@ function meglRenderIdle() {
       el('label', { style: 'display:grid;gap:4px;font-size:.8rem;font-weight:800;color:var(--muted)' }, 'Your nickname',
         el('input', { id: 'megl-nick', maxlength: '20', value: meglNickname(), style: 'padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;width:200px',
           onchange: e => { const v = e.target.value.trim().slice(0, 20); if (v) { S.nickname = v; save(); } else e.target.value = meglNickname(); } })),
-      el('button', { class: 'btn gold big', onclick: meglBegin }, '🔍 Find my study buddy')),
+      el('button', { class: 'btn gold big', id: 'megl-find-btn', disabled: meglVerified ? null : '', title: meglVerified ? '' : 'Solve the human check first', onclick: meglBegin }, '🔍 Find my study buddy')),
+    meglVerified
+      ? el('p', { style: 'margin:12px 0 0;font-weight:800;color:var(--green-dark)' }, '✅ Human check passed — you\'re good to go!')
+      : el('div', { class: 'megl-captcha', id: 'megl-captcha-wrap' },
+          el('div', { style: 'flex:1;min-width:200px' },
+            el('strong', null, '🤖 Quick human check'),
+            el('p', { style: 'margin:2px 0 0;font-size:.82rem;color:var(--muted)' }, 'Type the code below to unlock matchmaking. Required for everyone — no exceptions.')),
+          el('canvas', { id: 'megl-captcha', width: '200', height: '64' }),
+          el('button', { class: 'megl-emoji', title: 'New code', onclick: () => { meglDrawCaptcha(); const i = $('#megl-captcha-in'); if (i) { i.value = ''; i.focus(); } } }, '🔄'),
+          el('input', { id: 'megl-captcha-in', maxlength: '5', placeholder: 'CODE', autocomplete: 'off', style: 'padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;width:140px;letter-spacing:3px;text-transform:uppercase;font-weight:800',
+            oninput: meglCaptchaInput })),
     el('div', { class: 'megl-steps' },
       el('div', { class: 'step' }, el('b', null, '1. Tap the button'), 'You enter the queue (or meet whoever is already waiting).'),
       el('div', { class: 'step' }, el('b', null, '2. Chat & quiz 🎲'), 'Say hi, trade study tips, and send each other civics questions.'),
       el('div', { class: 'step' }, el('b', null, '3. Leave anytime'), 'One tap ends the session and frees the queue for the next pair.')),
     el('p', { style: 'margin:14px 0 0;font-size:.85rem;color:var(--muted)' },
-      '🛡️ Be kind. Never share personal info (real name, school, address, socials). Use Leave anytime — and tell a trusted adult if anything feels off.')));
+      '🛡️ Be kind. Never share personal info (real name, school, address, socials). Use Leave anytime — and tell a trusted adult if anything feels off. Messages send one every 5 seconds (anti-spam cooldown).')));
+  if (!meglVerified) setTimeout(meglDrawCaptcha, 0); // canvas must be attached to the DOM first
 }
 
 function meglRenderSearching() {
@@ -1224,7 +1310,10 @@ function meglRenderChat() {
       el('input', { id: 'megl-input', type: 'text', maxlength: '400', placeholder: 'Type a message… (Enter to send)',
         onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); meglSendFromInput(); } },
         oninput: meglTypingPing }),
-      el('button', { class: 'btn', onclick: meglSendFromInput }, 'Send'))));
+      el('button', { class: 'btn', id: 'megl-send', onclick: meglSendFromInput }, 'Send')),
+    el('p', { id: 'megl-cd-hint', class: 'megl-cd-hint', hidden: true })));
+  meglCdStartTick();
+  meglCdTick();
 }
 
 function meglRenderEnded() {
@@ -1248,6 +1337,15 @@ function meglRenderError() {
 
 /* ---------------- networking ---------------- */
 function meglBegin() {
+  if (!meglVerified) {
+    toast('🤖', 'Human check required', 'Type the code from the captcha to unlock matchmaking.');
+    beep('wrong');
+    const wrap = $('#megl-captcha-wrap');
+    if (wrap) { wrap.classList.remove('shake'); void wrap.offsetWidth; wrap.classList.add('shake'); }
+    const inp = $('#megl-captcha-in');
+    if (inp) inp.focus();
+    return;
+  }
   if (typeof Peer === 'undefined') {
     toast('😢', 'Matchmaking unavailable', 'The StudyMegl service could not load. Check your internet connection and refresh the page.');
     return;
@@ -1447,8 +1545,10 @@ function meglOnData(d) {
       meglChat.push({ who: 'them', text, ts: Date.now() });
       if (meglChat.length > 200) meglChat.shift();
       meglSession.theirTyping = false;
+      const tEl = $('#megl-typing');
+      if (tEl) tEl.hidden = true;
+      meglAppendMsg(meglChat[meglChat.length - 1]); // targeted append — never steals input focus
       if (currentView !== 'meet') toast('💬', 'New message!', `${meglSession.buddy.name}: ${text.slice(0, 60)}`);
-      meglRender();
       beep('click');
       break;
     }
@@ -1474,21 +1574,90 @@ function meglOnData(d) {
   }
 }
 
+/* ---------------- send cooldown (anti-spam) ----------------
+   One message every meglCooldownMs. Enforced inside the send gate itself
+   (not just the UI), with the deadline tracked in three places — a closure
+   variable, save-state, and a dedicated storage key — so refreshing the
+   page or clearing one of them can't reset it. Future-dated tampering is
+   clamped so it can't extend the lock either. */
+let meglCooldownMs = 5000;
+let meglCdDeadline = 0;
+let meglCdTimer = null;
+const MEGL_CD_KEY = 'cq-megl-cd';
+
+function meglCdBackup() {
+  try {
+    const v = parseFloat(localStorage.getItem(MEGL_CD_KEY));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch { return 0; }
+}
+
+function meglCooldownRemaining() {
+  const now = Date.now();
+  const cap = now + meglCooldownMs; // a tampered future date can't out-wait this
+  const deadlines = [
+    meglCdDeadline,
+    (S.meglLastSend > 0 ? Math.min(S.meglLastSend, now) : 0) + meglCooldownMs,
+    Math.min(meglCdBackup(), now) + meglCooldownMs
+  ];
+  return Math.max(0, ...deadlines.map(d => Math.min(d, cap) - now));
+}
+
+function meglStampCooldown() {
+  const now = Date.now();
+  meglCdDeadline = now + meglCooldownMs;
+  S.meglLastSend = now;
+  try { localStorage.setItem(MEGL_CD_KEY, String(now)); } catch {}
+  save();
+  meglCdStartTick();
+}
+
+function meglCdStartTick() {
+  if (meglCdTimer) return;
+  meglCdTimer = setInterval(meglCdTick, 100);
+}
+
+function meglCdTick() {
+  if (meglPhaseState !== 'chatting') { clearInterval(meglCdTimer); meglCdTimer = null; return; }
+  const rem = meglCooldownRemaining();
+  const btn = $('#megl-send');
+  const hint = $('#megl-cd-hint');
+  if (rem > 0) {
+    if (btn) { btn.disabled = true; btn.textContent = `⏳ ${(rem / 1000).toFixed(1)}s`; }
+    if (hint) { hint.hidden = false; hint.textContent = `⏳ Anti-spam cooldown — next message in ${(rem / 1000).toFixed(1)}s`; }
+  } else {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send'; }
+    if (hint) hint.hidden = true;
+  }
+}
+
+function meglShowCooldownBlock(rem) {
+  const hint = $('#megl-cd-hint');
+  if (hint) { hint.hidden = false; hint.textContent = `⏳ Cooldown active — wait ${(rem / 1000).toFixed(1)}s before sending again`; }
+  const btn = $('#megl-send');
+  if (btn) { btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake'); }
+  beep('wrong');
+}
+
 function meglSendText(text) {
-  if (!meglSession || !text) return;
+  if (!meglSession || !text) return false;
+  const rem = meglCooldownRemaining();
+  if (rem > 0) { meglShowCooldownBlock(rem); return false; }
   const t = String(text).slice(0, 400);
   meglChat.push({ who: 'me', text: t });
   if (meglChat.length > 200) meglChat.shift();
   try { meglSession.conn.send({ t: 'msg', text: t }); } catch {}
   clearTimeout(meglTypingOff);
   try { meglSession.conn.send({ t: 'typing', on: false }); } catch {}
-  meglRender();
+  meglStampCooldown();
+  meglAppendMsg(meglChat[meglChat.length - 1]); // targeted append — keeps input focus & text
   beep('click');
+  return true;
 }
 function meglSendFromInput() {
   const inp = $('#megl-input');
   if (inp && inp.value.trim()) {
-    meglSendText(inp.value.trim());
+    if (meglSendText(inp.value.trim())) inp.value = '';
   }
 }
 
@@ -1520,9 +1689,12 @@ function meglBuildQuestion() {
 
 function meglSendQuiz() {
   if (!meglSession) return;
+  const rem = meglCooldownRemaining();
+  if (rem > 0) { meglShowCooldownBlock(rem); return; }
   const q = meglBuildQuestion();
   meglQuiz = { q, myPick: null, theirPick: null, revealed: false };
   try { meglSession.conn.send({ t: 'quiz', q }); } catch {}
+  meglStampCooldown();
   meglRender();
 }
 
@@ -1537,11 +1709,14 @@ function meglReveal() {
   if (!meglQuiz || meglQuiz.revealed) return;
   if (meglQuiz.myPick === null || meglQuiz.theirPick === null) { meglRender(); return; }
   meglQuiz.revealed = true;
+  // NOTE: two independent checks — both players can be right on the same question,
+  // and both sides must count the other's correct answer the same way.
   if (meglQuiz.myPick === meglQuiz.q.correctPos) {
     meglSession.scoreMe++;
     addXP(8);
     confettiBurst(40);
-  } else if (meglQuiz.theirPick === meglQuiz.q.correctPos) {
+  }
+  if (meglQuiz.theirPick === meglQuiz.q.correctPos) {
     meglSession.scoreThem++;
   }
   meglRender();
@@ -1559,10 +1734,16 @@ function meglQuizCard() {
       const isMine = i === meglQuiz.myPick;
       const isTheirs = i === meglQuiz.theirPick;
       let label = c;
-      if (isCorrect) label += ' ✅ correct';
-      if (isMine && !isCorrect) label += ' (you)';
-      if (isTheirs && !isCorrect) label += ` (${meglSession.buddy.name})`;
-      card.append(el('div', { class: 'choice ' + (isCorrect ? 'correct' : isMine ? 'wrong' : '') }, c && label));
+      if (isCorrect) {
+        const pickers = [];
+        if (isMine) pickers.push('you');
+        if (isTheirs) pickers.push(meglSession.buddy.name);
+        label += ' ✅ correct' + (pickers.length ? ` — ${pickers.join(' & ')} picked this` : '');
+      } else {
+        if (isMine) label += ' (you)';
+        if (isTheirs) label += ` (${meglSession.buddy.name})`;
+      }
+      card.append(el('div', { class: 'choice ' + (isCorrect ? 'correct' : isMine ? 'wrong' : '') }, label));
     });
     if (q.explanation) card.append(el('p', { style: 'margin:8px 0 0;font-size:.9rem' }, q.explanation));
     card.append(el('p', { style: 'font-weight:800;margin:6px 0 0' },
@@ -1589,6 +1770,8 @@ function meglTeardownPeers() {
 
 function meglCleanup() {
   clearInterval(meglUiTimer);
+  clearInterval(meglCdTimer);
+  meglCdTimer = null;
   clearTimeout(meglRetryId);
   clearTimeout(meglTypingOff);
   if (meglSession) {

@@ -352,6 +352,10 @@ h1, h2, h3 { line-height: 1.2; }
 .typing-dots i:nth-child(2) { animation-delay: .2s; }
 .typing-dots i:nth-child(3) { animation-delay: .4s; }
 .megl-quiz { background: var(--white); border: 2px dashed var(--blue); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+.megl-cd-hint { font-size: .8rem; font-weight: 800; color: var(--red-dark); margin: 6px 2px 0; }
+.shake { animation: shake .3s; }
+.megl-captcha { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #f6f8fd; border: 1.5px dashed var(--blue); border-radius: 12px; padding: 12px 14px; margin-top: 14px; }
+.megl-captcha canvas { border-radius: 8px; border: 1px solid var(--line); image-rendering: auto; }
 .megl-quiz .choice { cursor: default; }
 .megl-quiz .choice:not(:disabled):hover { transform: translateX(3px); border-color: var(--blue); }
 
