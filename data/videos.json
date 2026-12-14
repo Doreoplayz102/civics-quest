@@ -1,0 +1,476 @@
+{
+ "updatedAt": "2026-12-13",
+ "eoc": [
+  {
+   "id": "whU1DEr0hDM",
+   "title": "Civics EOC State Exam Review — Part I",
+   "channel": "Mr. Raymond's Civics EOC"
+  },
+  {
+   "id": "bGqtO2sGmWo",
+   "title": "Civics EOC State Exam Review — Part II",
+   "channel": "Mr. Raymond's Civics EOC"
+  },
+  {
+   "id": "x0vd6fqbpr0",
+   "title": "Civics EOC State Exam Review — Part III",
+   "channel": "Mr. Raymond's Civics EOC"
+  },
+  {
+   "id": "FDAejtMYf_8",
+   "title": "Civics EOC State Exam Review — Part IV",
+   "channel": "Mr. Raymond's Civics EOC"
+  },
+  {
+   "id": "iqh3Ta60eYs",
+   "title": "Civics EOC Review 2026: The New Benchmarks",
+   "channel": "Mr. Raymond's Civics EOC"
+  },
+  {
+   "id": "xos4bk3iZX8",
+   "title": "Civics EOC: What they DON'T tell you!",
+   "channel": "govdogs"
+  },
+  {
+   "id": "UeJ19p940c8",
+   "title": "Florida Civics EOC: Practice Test Explained",
+   "channel": "govdogs"
+  },
+  {
+   "id": "gKFJrx2KV7g",
+   "title": "The Quickest Way to Master the Florida Civics EOC",
+   "channel": "govdogs"
+  }
+ ],
+ "units": [
+  [
+   {
+    "id": "sVBw-sZmXV4",
+    "title": "Becoming a Citizen (2.1 & 2.2)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "oynRofbXB4s",
+    "title": "Duties, Obligations, and Responsibilities (2.2 & 2.5)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "lrk4oY7UxpQ",
+    "title": "Introduction: Crash Course U.S. Government and Politics",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "U2tchEvFY3E",
+    "title": "Influences on America's Constitutional Republic (1.1 & 1.2)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "DXq90WonZPg",
+    "title": "Magna Carta to Common Sense: Colonial Views of Government (1.3)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "_r52-7jMRXA",
+    "title": "Locke and Montesquieu: Influencing the Founders (1.4)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "KmjGRgf0j-M",
+    "title": "Rule of Law (1.11)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "pA-4qoC4caY",
+    "title": "13 Colonies: Colonial Governments & English Influence",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "0bf3CwYCxXw",
+    "title": "Separation of Powers and Checks and Balances: Crash Course Government #3",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "TdZ2bQH5-e4",
+    "title": "British Policies: Road to the American Revolution (1.5)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "msD3xszpVPI",
+    "title": "Declaration of Independence: Ideas & Grievances (1.6)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "NC52DF2uzQo",
+    "title": "The Articles of Confederation (1.7)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "_yTGvzl8-hs",
+    "title": "Declaration of Independence — Historical Overview",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "QyiY5wEQHWg",
+    "title": "The Constitutional Convention",
+    "channel": "Mr. Raymond's Civics EOC"
+   }
+  ],
+  [
+   {
+    "id": "oFkQXV4oz6A",
+    "title": "Preamble to the Constitution (1.8)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "kTDbFa4_YjY",
+    "title": "Constitutional Limits on Power (1.9)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "9dG-gUT_ftw",
+    "title": "Federalists v. Anti-Federalists (1.10)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "v9CXreKdnYI",
+    "title": "Principles of the Constitution (3.1)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "3PUXlHwqyv4",
+    "title": "Checks and Balances",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "MR73zSKKFPA",
+    "title": "Federalism (3.4 & 3.13)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "kCCmuftyj8A",
+    "title": "Constitutional Compromises: Crash Course Government #5",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "0bf3CwYCxXw",
+    "title": "Separation of Powers and Checks and Balances: Crash Course Government #3",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "J0gosGXSgsI",
+    "title": "Federalism: Crash Course Government and Politics #4",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "1X1nuYGqH9M",
+    "title": "The Legislative Branch: Congress (3.3 & 3.7)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "oySykZoKBqs",
+    "title": "How a Bill Becomes a Law (3.7)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "qCfBzdXJ6so",
+    "title": "Executive Branch: Presidential Powers (3.3 & 3.8)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "n9defOwVWS8",
+    "title": "The Bicameral Congress: Crash Course Government #2",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "66f4-NKEYz4",
+    "title": "How a Bill Becomes a Law: Crash Course Government #9",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "5l02sK5LovI",
+    "title": "Presidential Power: Crash Course Government #11",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "fnHb-zyWh14",
+    "title": "Presidential Powers 2: Crash Course Government #12",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "5vnuFJSMYkY",
+    "title": "How Presidents Govern: Crash Course Government #14",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "I8EQAnKntLs",
+    "title": "Bureaucracy Basics: Crash Course Government #15",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "YQ5mffIIItU",
+    "title": "The Judicial Branch (3.9)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "ZI_7rt9cLnQ",
+    "title": "Rule of Law & Types/Sources of Law (3.10)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "P_cy_ueZoX8",
+    "title": "Landmark Supreme Court Cases (3.11)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "mXw-hEB263k",
+    "title": "Legal System Basics: Crash Course Government #18",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "IGyx5UEwgtA",
+    "title": "Structure of the Court System: Crash Course Government #19",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "7sualy8OiKk",
+    "title": "Supreme Court Procedures: Crash Course Government #20",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "mWYFwl93uCM",
+    "title": "Judicial Review: Crash Course Government #21",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "QjLcLguoKC4",
+    "title": "Judicial Decisions: Crash Course Government #22",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "XvO-srXAPbU",
+    "title": "Florida's Constitution vs. the U.S. Constitution (3.12)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "MR73zSKKFPA",
+    "title": "Federalism (3.4 & 3.13)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "1X1nuYGqH9M",
+    "title": "The Legislative Branch: Congress (3.3 & 3.7)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "qCfBzdXJ6so",
+    "title": "Executive Branch: Presidential Powers (3.3 & 3.8)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "YQ5mffIIItU",
+    "title": "The Judicial Branch (3.9)",
+    "channel": "Mr. Raymond's Civics EOC"
+   }
+  ],
+  [
+   {
+    "id": "BawRxfK0zDg",
+    "title": "The Bill of Rights — Everything You Need to Know (2.3 & 3.5)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "qW-RaZFZiHI",
+    "title": "Voting Rights Amendments: 13th–26th (2.3 & 3.6)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "oIMOgaVSg-c",
+    "title": "First Amendment Freedoms & 14th Amendment Protections",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "P_cy_ueZoX8",
+    "title": "Landmark Supreme Court Cases (3.11)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "kbwsF-A2sTg",
+    "title": "Civil Rights & Liberties: Crash Course Government #23",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "Y8dI1GTWCk4",
+    "title": "Freedom of Religion: Crash Course Government #24",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "Zeeq0qaEaLw",
+    "title": "Freedom of Speech: Crash Course Government #25",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "Vtpd0EbaFoQ",
+    "title": "Freedom of the Press: Crash Course Government #26",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "UyHWRXAAgmQ",
+    "title": "Due Process of Law: Crash Course Government #28",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "qKK5KVI9_Q8",
+    "title": "Equal Protection: Crash Course Government #29",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "PVlkWk9lPr0",
+    "title": "The Media & Politics (2.8)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "cHSQ1udAIuM",
+    "title": "Political Interest Groups",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "WJLDgb8m3K0",
+    "title": "Public Opinion: Crash Course Government #33",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "NflULVECAFQ",
+    "title": "Shaping Public Opinion: Crash Course Government #34",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "bOvBA7oIIgc",
+    "title": "Interest Groups: Crash Course Government #42",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "6F0g4N415uw",
+    "title": "Media Institution: Crash Course Government #44",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "f6LKl4RKIew",
+    "title": "Media Regulation: Crash Course Government #45",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "I9VuGqyunuM",
+    "title": "Elections Explained: National, State & Local (2.6)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "NEfmcD22EXs",
+    "title": "Political Candidates: Qualifications & Platforms (2.6)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "1Y4st3Wgi9k",
+    "title": "The Electoral College Explained (3.14)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "48EZKXweGDo",
+    "title": "Election Basics: Crash Course Government #36",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "eermkiaFoWc",
+    "title": "How Voters Decide: Crash Course Government #38",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "2A5QlpAyKSQ",
+    "title": "Political Campaigns: Crash Course Government #39",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "VEmOUHxessE",
+    "title": "Political Parties: Crash Course Government #40",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "PkltAl_cO5Y",
+    "title": "Party Systems: Crash Course Government #41",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "MnhFm5QVVTo",
+    "title": "Gerrymandering: Crash Course Government #37",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "tfz1J7yGOnQ",
+    "title": "Types & Forms of Government (3.1)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "YNWVM3liOK0",
+    "title": "Systems of Government (3.2)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "ktWs2NBEr20",
+    "title": "Capitalism vs. Socialism vs. Communism (3.15)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "6yLY06tTQ1A",
+    "title": "Market Economy: Crash Course Government #46",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "sDqGzMdhL1M",
+    "title": "Government Regulation: Crash Course Government #47",
+    "channel": "CrashCourse"
+   },
+   {
+    "id": "_tULRch1PRQ",
+    "title": "Monetary and Fiscal Policy: Crash Course Government #48",
+    "channel": "CrashCourse"
+   }
+  ],
+  [
+   {
+    "id": "Ix9Y9FV4gTk",
+    "title": "U.S. Foreign Policy (4.1)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "R-JzJJltsLY",
+    "title": "International Organizations (4.2)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "0PbTDz9W5pQ",
+    "title": "U.S. International Conflicts (4.3)",
+    "channel": "Mr. Raymond's Civics EOC"
+   },
+   {
+    "id": "PMhIQNkO_Y0",
+    "title": "Foreign Policy: Crash Course Government #50",
+    "channel": "CrashCourse"
+   }
+  ]
+ ]
+}

@@ -39,6 +39,7 @@ const defaultState = () => ({
   xp: 0, totalCorrect: 0, totalAnswered: 0, speedCorrect: 0,
   streakDays: 0, bestStreak: 0, lastActive: '',
   mastery: {},              // benchmark -> { streak, done }
+  notes: {},                // topicId -> note text
   knownCards: [],           // flashcard ids marked "got it"
   flashGot: 0, matchBest: null,
   ach: [],                  // achievement ids
@@ -235,12 +236,13 @@ let allQuestions = [];         // {prompt, choices, answer, explanation, topicId
 let vocabAll = [];             // {term, def, topicId}
 
 async function loadData() {
-  const [study, practice, eoc] = await Promise.all([
+  const [study, practice, eoc, videos] = await Promise.all([
     fetch('data/study.json').then(r => r.json()),
     fetch('data/practice.json').then(r => r.json()),
-    fetch('data/eoc.json').then(r => r.json())
+    fetch('data/eoc.json').then(r => r.json()),
+    fetch('data/videos.json').then(r => r.json()).catch(() => ({ eoc: [], units: [] }))
   ]);
-  DATA = { study, practice, eoc };
+  DATA = { study, practice, eoc, videos };
 
   study.forEach((unit, ui) => unit.topics.forEach(t => {
     topicById.set(t.id, t);
@@ -356,11 +358,13 @@ VIEWS.home = () => {
 
   const modes = el('div', { class: 'mode-grid' },
     modeCard('📚', 'Topic Explorer', 'Read summaries, examples & key vocabulary', () => showView('topics')),
+    modeCard('🎬', 'Video Library', 'YouTube lessons for every unit', () => showView('videos')),
+    modeCard('📝', 'Note Studio', 'Guided note-taking per topic, autosaved', () => showView('notes')),
     modeCard('🃏', 'Flashcards', 'Flip through vocabulary & big ideas', () => showView('flashcards')),
     modeCard('🧩', 'Match Game', 'Pair terms with definitions, race the clock', () => showView('match')),
     modeCard('⚡', 'Quiz Arena', 'Earn XP with streaks, combos & lives', () => showView('quiz')),
     modeCard('👑', 'Boss Battle', 'Beat all 40 benchmarks — 2 in a row wins', () => showView('boss')),
-    modeCard('🥇', 'Official EOC', 'Real released test questions', () => { quizConfig = { scope: 'eoc', count: 10 }; showView('quiz'); }));
+    modeCard('🤝', 'StudyMegl', 'Match with a real study buddy & chat', () => showView('meet')));
 
   const mastery = el('div', { class: 'card mastery-strip' },
     el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, '🗺️ Your conquest map'),
@@ -1116,6 +1120,213 @@ function answerBoss(btn, choiceIdx, q) {
   actions.append(next);
   next.focus();
 }
+
+/* =====================================================================
+   VIEW: VIDEO LIBRARY — curated YouTube lessons per unit
+   ===================================================================== */
+let videoSel = { unit: 0 };
+
+function ytSearchUrl(ui) {
+  return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(
+    `florida civics EOC ${unitName(ui)}`);
+}
+
+function videoCard(v) {
+  const card = el('div', { class: 'video-card' });
+  const thumb = el('div', { class: 'video-thumb' },
+    el('img', { src: `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`, alt: '', loading: 'lazy' }),
+    el('span', { class: 'video-play' }, '▶'));
+  const open = () => {
+    card.innerHTML = '';
+    card.append(el('div', { class: 'video-embed' },
+      el('iframe', {
+        src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0`,
+        allow: 'autoplay; encrypted-media; picture-in-picture',
+        allowfullscreen: '', title: v.title
+      })));
+    beep('click');
+  };
+  thumb.addEventListener('click', open);
+  card.append(thumb,
+    el('h3', { class: 'video-title' }, v.title),
+    el('div', { class: 'video-meta' },
+      el('span', { class: 'video-channel' }, v.channel),
+      el('a', { class: 'video-open', href: `https://www.youtube.com/watch?v=${v.id}`, target: '_blank', rel: 'noopener' }, 'YouTube ↗')));
+  return card;
+}
+
+VIEWS.videos = () => {
+  const wrap = el('div');
+  wrap.append(el('h2', { class: 'section-title' }, '🎬 Video Library'),
+    el('p', { class: 'section-sub' }, 'Real YouTube lessons matched to the unit you pick — Crash Course plus Florida EOC teachers. Tap a thumbnail to play it right here.'));
+
+  const sel = el('select', null,
+    DATA.study.map((u, i) => el('option', { value: String(i) }, `Unit ${i + 1}: ${u.title}`)));
+  sel.value = String(videoSel.unit);
+  const ytLink = el('a', { class: 'btn ghost', href: ytSearchUrl(videoSel.unit), target: '_blank', rel: 'noopener' }, '🔎 More on YouTube');
+  sel.addEventListener('change', () => {
+    videoSel.unit = +sel.value;
+    ytLink.href = ytSearchUrl(videoSel.unit);
+    renderUnitVideos();
+    beep('click');
+  });
+  wrap.append(el('div', { class: 'setup-bar' }, el('label', null, 'Unit', sel), ytLink));
+
+  if (DATA.videos.eoc && DATA.videos.eoc.length) {
+    const eocRow = el('div', { class: 'video-row' });
+    DATA.videos.eoc.forEach(v => eocRow.append(videoCard(v)));
+    wrap.append(el('h3', { class: 'subsection' }, '🥇 EOC crash courses (whole-exam reviews)'), eocRow);
+  }
+
+  const grid = el('div', { class: 'video-grid', id: 'video-grid' });
+  function renderUnitVideos() {
+    grid.innerHTML = '';
+    (DATA.videos.units[videoSel.unit] || []).forEach(v => grid.append(videoCard(v)));
+  }
+  wrap.append(el('h3', { class: 'subsection' }, `📚 ${unitName(videoSel.unit)} videos`), grid);
+  renderUnitVideos();
+  return wrap;
+};
+
+/* =====================================================================
+   VIEW: NOTE STUDIO — structured note-taking per topic
+   ===================================================================== */
+let noteSel = { unit: 0, topicId: null };
+let noteSaveTimer = null;
+
+function noteText(id) { return (S.notes && S.notes[id]) || ''; }
+
+const NOTE_TEMPLATE = [
+  '📌 BIG IDEA',
+  '(what is this topic about, in one sentence?)',
+  '',
+  '🔍 KEY VOCAB',
+  'term — meaning in your own words',
+  '',
+  '🌍 REAL-WORLD EXAMPLE',
+  '',
+  '❓ QUESTIONS I STILL HAVE',
+  ''
+].join('\n');
+
+function noteOnInput() {
+  const ta = $('#note-text');
+  if (!ta || !noteSel.topicId) return;
+  const wc = $('#note-words');
+  if (wc) wc.textContent = `${ta.value.trim() ? ta.value.trim().split(/\s+/).length : 0} words`;
+  clearTimeout(noteSaveTimer);
+  noteSaveTimer = setTimeout(() => {
+    S.notes[noteSel.topicId] = ta.value;
+    save();
+    const ind = $('#note-saved');
+    if (ind) { ind.hidden = false; setTimeout(() => { if (ind) ind.hidden = true; }, 1400); }
+  }, 600);
+}
+
+function noteInsert(text) {
+  const ta = $('#note-text');
+  if (!ta) return;
+  const pos = ta.selectionStart !== undefined ? ta.selectionStart : ta.value.length;
+  const end = ta.selectionEnd !== undefined ? ta.selectionEnd : pos;
+  ta.value = ta.value.slice(0, pos) + text + ta.value.slice(end);
+  ta.selectionStart = ta.selectionEnd = pos + text.length;
+  ta.focus();
+  noteOnInput();
+  beep('click');
+}
+
+function noteExport() {
+  const lines = ['Civics Quest — my notes', '='.repeat(30), ''];
+  DATA.study.forEach((u, ui) => {
+    lines.push(`UNIT ${ui + 1} — ${u.title}`);
+    u.topics.forEach(t => {
+      const txt = noteText(t.id).trim();
+      if (!txt) return;
+      lines.push('', `  [${t.code}] ${t.title}`, '  ' + '-'.repeat(Math.min(60, t.title.length + 8)));
+      txt.split('\n').forEach(l => lines.push('  ' + l));
+    });
+    lines.push('');
+  });
+  const body = lines.join('\n');
+  try {
+    const blob = new Blob([body], { type: 'text/plain' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: 'civics-quest-notes.txt' });
+    window.document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast('⬇️', 'Notes exported!', 'civics-quest-notes.txt downloaded.');
+  } catch {
+    try { navigator.clipboard.writeText(body); toast('📋', 'Notes copied!', 'Paste them anywhere to save.'); }
+    catch { toast('😅', 'Export unavailable', 'Your browser blocked downloads here.'); }
+  }
+}
+
+VIEWS.notes = () => {
+  const wrap = el('div');
+  wrap.append(el('h2', { class: 'section-title' }, '📝 Note Studio'),
+    el('p', { class: 'section-sub' }, 'Pick a topic, take notes with a guided scaffold, and pull in the summary and vocabulary with one tap. Everything autosaves in your browser — and you can export it all.'));
+
+  const layout = el('div', { class: 'notes-layout' });
+  const side = el('div', { class: 'unit-list' });
+  const main = el('div', { class: 'notes-main' });
+
+  function renderSide() {
+    side.innerHTML = '';
+    DATA.study.forEach((u, i) => {
+      const b = el('button', { class: 'unit-btn' + (i === noteSel.unit ? ' active' : ''), onclick: () => { noteSel.unit = i; noteSel.topicId = DATA.study[i].topics[0].id; renderSide(); renderMain(); beep('click'); } },
+        el('span', null, `${i + 1}. ${u.title}`));
+      side.append(b);
+    });
+    side.append(el('div', { style: 'height:6px' }));
+    DATA.study[noteSel.unit].topics.forEach(t => {
+      const has = !!noteText(t.id).trim();
+      side.append(el('button', { class: 'unit-btn note-topic' + (t.id === noteSel.topicId ? ' active' : ''), onclick: () => { noteSel.topicId = t.id; renderSide(); renderMain(); beep('click'); } },
+        el('span', null, (has ? '📝 ' : '· ') + t.title),
+        has ? el('span', { class: 'badge' }, 'notes') : null));
+    });
+  }
+
+  function renderMain() {
+    main.innerHTML = '';
+    const t = topicById.get(noteSel.topicId) || DATA.study[noteSel.unit].topics[0];
+    noteSel.topicId = t.id;
+    const ta = el('textarea', { id: 'note-text', spellcheck: 'true', placeholder: 'Start typing your notes for this topic…' });
+    ta.value = noteText(t.id);
+    ta.addEventListener('input', noteOnInput);
+    ta.addEventListener('keydown', e => { // Tab inserts indent instead of leaving the editor
+      if (e.key === 'Tab') { e.preventDefault(); noteInsert('  '); }
+    });
+
+    main.append(el('div', { class: 'card notes-card' },
+      el('div', { class: 'topic-head' },
+        el('span', { class: 'code-chip' }, t.code),
+        el('h3', null, t.title)),
+      el('details', { class: 'note-info' },
+        el('summary', null, '📚 Quick facts for this topic (summary, example & vocab — tap to copy them in)'),
+        el('div', { class: 'note-info-body' },
+          el('p', null, t.summary),
+          t.example ? el('p', { style: 'color:var(--muted)' }, 'Example: ' + t.example) : null,
+          el('div', { class: 'vocab-chips' },
+            (t.vocabulary || []).map(([term, def]) =>
+              el('button', { onclick: () => noteInsert(`\n${term} — ${def}\n`) }, term))))),
+      el('div', { class: 'notes-toolbar' },
+        el('button', { class: 'megl-emoji', title: 'Insert the guided template', onclick: () => { if (!ta.value.trim()) { ta.value = NOTE_TEMPLATE; noteOnInput(); } } }, '🧱 Template'),
+        el('button', { class: 'megl-emoji', title: 'Insert the topic summary', onclick: () => noteInsert(`\n📌 BIG IDEA: ${t.summary}\n`) }, '📋 Summary'),
+        el('button', { class: 'megl-emoji', title: 'Export every note as a text file', onclick: noteExport }, '⬇️ Export all'),
+        el('span', { class: 'note-meta', id: 'note-words' }, `${ta.value.trim() ? ta.value.trim().split(/\s+/).length : 0} words`),
+        el('span', { class: 'note-meta saved', id: 'note-saved', hidden: true }, '✓ saved')),
+      ta,
+      el('p', { class: 'note-hint' }, 'Autosaves as you type · Tab indents · notes stay on this device')));
+  }
+
+  layout.append(side, main);
+  wrap.append(layout);
+  if (!noteSel.topicId) noteSel.topicId = DATA.study[noteSel.unit].topics[0].id;
+  renderSide();
+  renderMain();
+  return wrap;
+};
 
 /* =====================================================================
    VIEW: STUDYMEGL — random study-buddy matchmaking
