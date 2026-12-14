@@ -40,6 +40,53 @@ body {
     linear-gradient(180deg, rgba(23,41,75,.025), transparent 340px),
     var(--paper);
 }
+
+/* ---------- dark mode (body.dark) ---------- */
+body.dark {
+  --navy: #0c1526;
+  --navy-2: #14213c;
+  --ink: #dbe4f4;
+  --paper: #0f1a2e;
+  --paper-2: #1a2742;
+  --card: #16233d;
+  --line: #26334f;
+  --line-strong: #33456a;
+  --muted: #93a3c1;
+  --blue: #5b8ee6;
+  --blue-dark: #3e6cc0;
+  --blue-soft: #1c2c4d;
+  --gold: #e3b34e;
+  --gold-dark: #c8932b;
+  --green: #4cc488;
+  --green-dark: #35a06a;
+  --red: #e05e70;
+  --red-dark: #b84456;
+  background: linear-gradient(180deg, rgba(0,0,0,.2), transparent 340px), var(--paper);
+  color-scheme: dark;
+}
+body.dark .footer { color: var(--muted); }
+body.dark .topbar { background: linear-gradient(180deg, #0c1526, #14213c); }
+body.dark .hero-card {
+  background:
+    radial-gradient(120% 160% at 100% 0%, rgba(217,164,65,.14), transparent 55%),
+    linear-gradient(155deg, #0c1526 20%, #14213c 75%, #1d3560);
+  border-color: rgba(255,255,255,.07);
+}
+body.dark .mascot-says, body.dark .stat-tile, body.dark .mode-card, body.dark .unit-btn,
+body.dark .match-tile, body.dark .q-card, body.dark .choice, body.dark .boss-tile,
+body.dark .video-card, body.dark .setup-bar select, body.dark #note-text,
+body.dark .megl-inputrow input[type="text"], body.dark .megl-captcha canvas,
+body.dark .topic-block, body.dark .megl-log, body.dark .megl-msg.them,
+body.dark .megl-quiz, body.dark .megl-captcha, body.dark .megl-emoji,
+body.dark .pop, body.dark .weak-item, body.dark .note-info, body.dark .megl-report-box {
+  color: var(--ink);
+}
+body.dark .mascot-says .who { color: var(--blue); }
+body.dark .toast { background: var(--navy-2); }
+body.dark .megl-msg.me { background: var(--blue-dark); }
+body.dark .ach-chip { background: var(--paper-2); color: var(--ink); }
+body.dark .ach-chip.unlocked { color: #3a2a00; }
+body.dark .vocab-def { background: var(--blue-soft); }
 a { color: var(--blue); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
 button { font: inherit; cursor: pointer; }
@@ -228,7 +275,13 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.015em; }
 .mode-card .play { margin-top: 8px; color: var(--blue); font-weight: 800; font-size: .82rem; letter-spacing: .04em; text-transform: uppercase; }
 
 .mastery-strip { margin-top: 4px; border-top: 0; }
-.mastery-row { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
+.mastery-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  background: transparent; border: 0; padding: 6px 4px; border-radius: 10px;
+  font: inherit; text-align: left; color: var(--ink); cursor: pointer;
+  transition: background .15s;
+}
+.mastery-row:hover { background: var(--paper-2); }
 .mastery-row .name { flex: 1; min-width: 0; font-weight: 700; font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mastery-row .bar { flex: 1.4; height: 10px; background: var(--paper-2); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; }
 .mastery-row .fill { height: 100%; background: linear-gradient(90deg, var(--green), var(--gold)); border-radius: 99px; transition: width .5s; }
@@ -467,12 +520,23 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.015em; }
 .boss-tile.stale { border-style: dashed; border-color: var(--gold-dark); color: var(--gold-dark); }
 
 /* ---------- Christmas season (body.xmas) ---------- */
+#hud-xmas { display: none; }
+body.xmas #hud-xmas { display: inline-flex; background: linear-gradient(135deg, #2f7d4f, #b23a48); border-color: #fff3; }
+body.xmas::before {
+  content: ""; position: fixed; top: 0; left: 0; right: 0; height: 5px; z-index: 70;
+  background: repeating-linear-gradient(45deg, #b23a48 0 12px, #fff 12px 18px, #2f7d4f 18px 30px, #fff 30px 36px);
+}
 .snow-layer { position: fixed; inset: 0; pointer-events: none; z-index: 55; overflow: hidden; }
 .flake { position: absolute; top: -4%; color: #fff; opacity: .9; animation: snowfall linear infinite; text-shadow: 0 0 5px rgba(150,180,255,.65); }
 @keyframes snowfall { to { transform: translateY(112vh) rotate(260deg); } }
 .xmas .topbar { border-bottom-color: var(--red); }
 .xmas .xpbar { background: linear-gradient(90deg, var(--red), #2f9e63); box-shadow: 0 0 8px rgba(178,58,72,.5); }
-.xmas .hero-card::after { content: "🎅🦅"; font-size: 6.5rem; right: -8px; bottom: -18px; opacity: .16; }
+.xmas .hero-card {
+  background:
+    radial-gradient(120% 160% at 100% 0%, rgba(47,125,79,.25), transparent 55%),
+    linear-gradient(155deg, #17294b 25%, #1f4a33 80%, #2c4680);
+}
+.xmas .hero-card::after { content: "🎅🦅"; font-size: 6.5rem; right: -8px; bottom: -18px; opacity: .18; }
 .xmas .brand-mascot { position: relative; }
 .xmas .brand-mascot::before { content: "🎅"; position: absolute; top: -15px; left: -5px; font-size: .95rem; transform: rotate(-18deg); }
 .xmas .mascot-says { border-color: var(--red); }

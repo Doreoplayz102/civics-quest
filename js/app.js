@@ -45,6 +45,7 @@ const defaultState = () => ({
   flashGot: 0, matchBest: null,
   ach: [],                  // achievement ids
   sound: true,
+  theme: 'light',
   nickname: '',
   onboarded: false,         // placement quiz done
   mascot: { name: 'Sam', hat: 'none' },
@@ -412,6 +413,19 @@ $('.tabs').addEventListener('keydown', e => {
 });
 
 /* ---------------- HUD ---------------- */
+function applyTheme() {
+  document.body.classList.toggle('dark', S.theme === 'dark');
+  const icon = $('#theme-icon');
+  if (icon) icon.textContent = S.theme === 'dark' ? '☀️' : '🌙';
+  const btn = $('#theme-toggle');
+  if (btn) btn.setAttribute('aria-pressed', String(S.theme === 'dark'));
+}
+$('#theme-toggle').addEventListener('click', () => {
+  S.theme = S.theme === 'dark' ? 'light' : 'dark';
+  save();
+  applyTheme();
+  beep('click');
+});
 function renderHUD() {
   const lv = levelInfo();
   $('#hud-level-text').textContent = `Lv ${lv.lvl}`;
@@ -2933,8 +2947,9 @@ document.addEventListener('keydown', e => {
 /* =====================================================================
    BOOT
    ===================================================================== */
-(async function boot() {
+ (async function boot() {
   renderHUD();
+  applyTheme();
   try {
     await loadData();
   } catch (err) {

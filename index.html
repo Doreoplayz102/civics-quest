@@ -36,12 +36,16 @@
       <button class="tab" type="button" role="tab" aria-selected="false" data-view="settings">⚙️<span>Settings</span></button>
     </nav>
     <div class="hud">
+      <span class="hud-pill" id="hud-xmas" title="Christmas season — every XP reward is doubled!">🎄 2× XP</span>
       <div class="hud-pill" id="hud-level" title="Level">
         <span aria-hidden="true">🎖️</span><span id="hud-level-text">Lv 1</span>
       </div>
       <div class="hud-pill" id="hud-streak" title="Daily streak">
         <span aria-hidden="true">🔥</span><span id="hud-streak-text">0</span>
       </div>
+      <button class="hud-pill hud-btn" id="theme-toggle" type="button" aria-pressed="false" title="Toggle dark mode">
+        <span id="theme-icon" aria-hidden="true">🌙</span>
+      </button>
       <button class="hud-pill hud-btn" id="sound-toggle" type="button" aria-pressed="true" title="Toggle sound">
         <span id="sound-icon" aria-hidden="true">🔊</span>
       </button>
