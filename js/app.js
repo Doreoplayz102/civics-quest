@@ -62,7 +62,14 @@ try {
   if (saved) S = Object.assign(defaultState(), saved);
 } catch { /* fresh start */ }
 
-function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} }
+function save() { try {
+  const email = currentEmail();
+  if (email) {
+    const db = accountsDB();
+    if (db[email]) { db[email].state = S; writeAccounts(db); return; }
+  }
+  localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+} catch {} }
 
 /* ---------------- levels & titles ---------------- */
 const TITLES = [
@@ -363,6 +370,12 @@ let dataReady = false;
 let currentHash = '';
 
 function showView(name, param) {
+  if (!AUTH_BYPASS) {
+    const signedIn = currentEmail();
+    if (!signedIn && name !== 'auth') name = 'auth'; // account gate
+    else if (signedIn && mailEndpoint() && !accountVerified() && !accountSkippedVerify() && name !== 'auth' && name !== 'settings') name = 'auth'; // email verification gate
+    if (name === 'auth' && signedIn && authMode !== 'verify' && mailEndpoint() && !accountVerified() && !accountSkippedVerify()) authMode = 'verify';
+  }
   currentView = name;
   if (name === 'topics' && param !== undefined && !Number.isNaN(+param)) activeUnit = +param;
   if (name === 'videos' && param !== undefined && !Number.isNaN(+param)) videoSel.unit = +param;
@@ -556,10 +569,10 @@ VIEWS.home = () => {
     el('button', { class: 'btn gold', style: 'margin-top:12px', onclick: practiceWeakSpots }, '⚡ Drill these now'));
 
   const backup = el('div', { class: 'card', style: 'margin-top:16px' },
-    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, '⚙️ Progress backup'),
+    el('h2', { class: 'section-title', style: 'font-size:1.2rem' }, ' Move this account to another device'),
     el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Your progress lives in this browser. Switching devices? Export it here and import it there — school computer to home computer works too.'),
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
-      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export progress'),
+      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export this account'),
       el('label', { class: 'btn ghost', style: 'cursor:pointer' }, '⬆️ Import from file',
         el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: e => {
           const file = e.target.files && e.target.files[0];
@@ -569,8 +582,8 @@ VIEWS.home = () => {
           reader.readAsText(file);
           e.target.value = '';
         } }))),
-    el('textarea', { id: 'backup-paste', placeholder: '…or paste a backup code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
-    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted code'));
+    el('textarea', { id: 'backup-paste', placeholder: '…or paste a account code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
+    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted account'));
   const achs = el('div', { class: 'card', style: 'margin-top:16px' },
     el('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' },
       el('h2', { class: 'section-title', style: 'font-size:1.2rem;margin:0' }, `🏆 Achievements`),
@@ -581,8 +594,323 @@ VIEWS.home = () => {
 };
 
 /* =====================================================================
-   VIEW: SETTINGS — sound, mascot, backup, achievements, reset
+   ACCOUNTS — device-local accounts with per-account progress.
+   Signup requires a valid email, a password, and a captcha. Passwords are
+   stored salted+hashed (never plaintext). Without a backend there is no way
+   to send verification emails or sync across devices — see Settings for the
+   export/import tool that moves an account between devices.
    ===================================================================== */
+const ACCOUNTS_KEY = 'cq-accounts';
+const SESSION_KEY = 'cq-session';
+const AUTH_BYPASS = (() => { try { return localStorage.getItem('cq-auth-bypass') === '1'; } catch { return false; } })();
+
+/* Email verification: paste your deployed verification-worker URL here (see
+   cloudflare-worker/README.md) — signup then requires a 6-digit code emailed
+   via Resend. Empty = accounts are device accounts (no email gate). */
+const MAIL_ENDPOINT_DEFAULT = '';
+function mailEndpoint() {
+  try { return localStorage.getItem('cq-mail-endpoint') || MAIL_ENDPOINT_DEFAULT; } catch { return MAIL_ENDPOINT_DEFAULT; }
+}
+let authVerifyEmail = null;
+let authLastSend = 0;
+let authSendFails = 0;
+function accountVerified() {
+  const acct = accountsDB()[currentEmail()];
+  return !!(acct && acct.emailVerified);
+}
+function accountSkippedVerify() {
+  const acct = accountsDB()[currentEmail()];
+  return !!(acct && acct.skippedVerify);
+}
+async function sendVerificationEmail(email, code) {
+  const ep = mailEndpoint();
+  if (!ep) return { sent: false, reason: 'not-configured' };
+  try {
+    const r = await fetch(ep, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: email, code })
+    });
+    return { sent: r.ok };
+  } catch { return { sent: false, reason: 'network' }; }
+}
+
+function accountsDB() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)) || {}; } catch { return {}; } }
+function writeAccounts(db) { try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(db)); } catch {} }
+function currentEmail() {
+  try { return localStorage.getItem(SESSION_KEY); } catch { return null; }
+}
+async function hashPassword(password, salt) {
+  const msg = salt + '::' + password;
+  try {
+    if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(msg));
+      return 's' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  let h = 2166136261; // fallback hash (device-local accounts)
+  for (let i = 0; i < msg.length; i++) { h ^= msg.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return 'f' + (h >>> 0).toString(16) + '-' + msg.length;
+}
+
+let authMode = 'signup';
+let authCaptchaCode = '';
+function authMsg(text, ok) {
+  const m = $('#auth-msg');
+  if (m) { m.hidden = false; m.textContent = text; m.className = 'auth-msg' + (ok ? ' ok' : ' err'); }
+}
+
+function authDrawCaptcha() {
+  const canvas = $('#auth-captcha');
+  if (!canvas) return;
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  authCaptchaCode = Array.from({ length: 5 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  const W = canvas.width = 190, H = canvas.height = 58;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#eef3fc'; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 4; i++) {
+    ctx.strokeStyle = `hsla(${Math.floor(Math.random() * 360)},70%,55%,.55)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.random() * W, Math.random() * H);
+    ctx.bezierCurveTo(Math.random() * W, Math.random() * H, Math.random() * W, Math.random() * H, Math.random() * W, Math.random() * H);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 5; i++) {
+    ctx.save();
+    ctx.translate(20 + i * 36, H / 2 + (Math.random() * 10 - 5));
+    ctx.rotate((Math.random() - 0.5) * 0.6);
+    ctx.font = 'bold 28px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = `hsl(${Math.floor(Math.random() * 360)},60%,32%)`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(authCaptchaCode[i], 0, 0);
+    ctx.restore();
+  }
+  for (let i = 0; i < 24; i++) {
+    ctx.fillStyle = 'rgba(20,40,80,.28)';
+    ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+  }
+}
+
+function authFinish() {
+  document.body.classList.remove('logged-out');
+  applyTheme();
+  renderHUD();
+  save();
+  toast('👋', `Welcome${authMode === 'signup' ? '' : ' back'}!`, 'Progress loaded for this account.');
+  showView('home');
+}
+
+async function authSignup() {
+  const email = ($('#auth-email') || {}).value ? $('#auth-email').value.trim().toLowerCase() : '';
+  const name = meglSanitizeNick(($('#auth-name') || {}).value || '');
+  const pw = ($('#auth-pass') || {}).value || '';
+  const pw2 = ($('#auth-pass2') || {}).value || '';
+  const cap = (($('#auth-cap') || {}).value || '').trim().toUpperCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return authMsg('Enter a valid email address.');
+  if (!name) return authMsg('Pick a display name (letters, numbers, spaces).');
+  if (pw.length < 6) return authMsg('Password needs at least 6 characters.');
+  if (pw !== pw2) return authMsg('Passwords do not match.');
+  if (cap !== authCaptchaCode) {
+    authDrawCaptcha();
+    const c = $('#auth-cap'); if (c) c.value = '';
+    return authMsg('Captcha did not match — here is a new code.');
+  }
+  const db = accountsDB();
+  if (db[email]) return authMsg('An account already exists with that email — sign in instead.');
+  const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const hash = await hashPassword(pw, salt);
+  let state = defaultState();
+  try { // adopt unclaimed device progress into the new account
+    const legacy = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (legacy && typeof legacy === 'object' && !legacy.__claimed) {
+      state = Object.assign(defaultState(), legacy);
+      legacy.__claimed = true;
+      localStorage.setItem(SAVE_KEY, JSON.stringify(legacy));
+      toast('📦', 'Found existing progress!', 'We attached it to your new account.');
+    }
+  } catch {}
+  state.nickname = state.nickname || name;
+  db[email] = { email, name, salt, hash, createdAt: Date.now(), emailVerified: false, state };
+  writeAccounts(db);
+  localStorage.setItem(SESSION_KEY, email);
+  S = state;
+  db[email].pendingCode = String(Math.floor(100000 + Math.random() * 900000));
+  writeAccounts(db);
+  if (mailEndpoint()) {
+    // email verification is configured: gate the account behind the emailed code
+    authVerifyEmail = email;
+    authMode = 'verify';
+    const r = await sendVerificationEmail(email, db[email].pendingCode);
+    if (r.sent) { authLastSend = Date.now(); authSendFails = 0; }
+    else authSendFails++;
+    document.body.classList.remove('logged-out');
+    applyTheme();
+    renderHUD();
+    showView('auth');
+    authMsg(r.sent ? `Verification code sent to ${email} — check the inbox (and spam)!` : 'Could not send the email right now — you can resend below or continue for now.', r.sent);
+    return;
+  }
+  authFinish();
+}
+
+async function authVerifyCode() {
+  const code = (($('#auth-verify-code') || {}).value || '').trim();
+  const email = currentEmail();
+  const db = accountsDB();
+  const acct = db[email];
+  if (!acct || !acct.pendingCode) return authMsg('Nothing to verify — you are all set!', true) || authFinish();
+  if (code !== acct.pendingCode) return authMsg('That code is not right — check the latest email.');
+  acct.emailVerified = true;
+  delete acct.pendingCode;
+  writeAccounts(db);
+  authFinish();
+  toast('✅', 'Email verified!', 'Your account is fully set up.');
+}
+
+async function authResendCode() {
+  const email = currentEmail();
+  const db = accountsDB();
+  const acct = db[email];
+  if (!acct) return;
+  if (Date.now() - authLastSend < 30000) {
+    return authMsg(`Wait ${Math.ceil((30000 - (Date.now() - authLastSend)) / 1000)}s before resending.`);
+  }
+  acct.pendingCode = String(Math.floor(100000 + Math.random() * 900000));
+  writeAccounts(db);
+  const r = await sendVerificationEmail(email, acct.pendingCode);
+  if (r.sent) { authLastSend = Date.now(); authSendFails = 0; authMsg('Code resent — check the inbox!', true); }
+  else { authSendFails++; authMsg('Still could not send. Your email provider may block it — continue for now and try later.'); }
+}
+
+function authSkipVerify() {
+  const email = currentEmail();
+  const db = accountsDB();
+  if (db[email]) { db[email].skippedVerify = true; writeAccounts(db); }
+  authFinish();
+}
+
+async function authLogin() {
+  const email = (($('#auth-email') || {}).value || '').trim().toLowerCase();
+  const pw = ($('#auth-pass') || {}).value || '';
+  const db = accountsDB();
+  const acct = db[email];
+  if (!acct) return authMsg('No account with that email — create one below.');
+  const now = Date.now();
+  if (acct.lockUntil && now < acct.lockUntil) {
+    return authMsg(`Too many attempts. Try again in ${Math.ceil((acct.lockUntil - now) / 1000)}s.`);
+  }
+  const hash = await hashPassword(pw, acct.salt);
+  if (hash !== acct.hash) {
+    acct.fails = (acct.fails || 0) + 1;
+    if (acct.fails >= 5) {
+      acct.lockUntil = now + 30000;
+      acct.fails = 0;
+      writeAccounts(db);
+      return authMsg('Too many wrong attempts — locked for 30 seconds.');
+    }
+    writeAccounts(db);
+    return authMsg('Wrong password. Attempts: ' + (5 - acct.fails) + ' left.');
+  }
+  acct.fails = 0;
+  writeAccounts(db);
+  localStorage.setItem(SESSION_KEY, email);
+  S = Object.assign(defaultState(), acct.state || {});
+  authMode = 'login';
+  if (mailEndpoint() && !acct.emailVerified && !acct.skippedVerify) {
+    authVerifyEmail = email;
+    authMode = 'verify';
+    document.body.classList.remove('logged-out');
+    applyTheme();
+    renderHUD();
+    showView('auth');
+    authMsg('One more step: verify your email to continue.');
+    return;
+  }
+  authFinish();
+}
+
+function authLogout() {
+  try { localStorage.removeItem(SESSION_KEY); } catch {}
+  S = defaultState();
+  document.body.classList.add('logged-out');
+  renderHUD();
+  showView('auth');
+  toast('🔒', 'Signed out', 'Your progress is saved on this account.');
+}
+
+async function authDelete() {
+  const email = currentEmail();
+  const pw = ($('#set-del-pass') || {}).value || '';
+  const db = accountsDB();
+  const acct = db[email];
+  if (!acct) { authLogout(); return; }
+  const hash = await hashPassword(pw, acct.salt);
+  if (hash !== acct.hash) return authMsg('Wrong password — account not deleted.', false) || toast('❌', 'Wrong password', 'Account not deleted.');
+  delete db[email];
+  writeAccounts(db);
+  authLogout();
+  toast('🗑️', 'Account deleted', 'All its progress was erased from this device.');
+}
+
+VIEWS.auth = () => {
+  const wrap = el('div', { class: 'auth-wrap' });
+  const card = el('div', { class: 'card auth-card' });
+  card.append(el('span', { class: 'overline' }, 'Civics Quest'),
+    el('h1', { style: 'font-size:1.7rem;margin:4px 0 2px' }, 'Create your explorer profile'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:0 0 14px' },
+      'Accounts keep your XP, mastery, streaks and notes separate — and a captcha keeps the bots out.'));
+
+  const tabsRow = el('div', { class: 'auth-tabs' },
+    el('button', { class: 'auth-tab' + (authMode === 'signup' ? ' active' : ''), onclick: () => { authMode = 'signup'; showView('auth'); } }, 'Create account'),
+    el('button', { class: 'auth-tab' + (authMode === 'login' ? ' active' : ''), onclick: () => { authMode = 'login'; showView('auth'); } }, 'Sign in'));
+  card.append(tabsRow);
+
+  const email = el('input', { id: 'auth-email', type: 'email', placeholder: 'Email (required)', autocomplete: 'email', style: 'width:100%' });
+  const msg = el('p', { id: 'auth-msg', class: 'auth-msg err', hidden: true });
+
+  if (authMode === 'signup') {
+    card.append(
+      el('div', { class: 'auth-field' }, email),
+      el('div', { class: 'auth-field' }, el('input', { id: 'auth-name', maxlength: '20', placeholder: 'Display name (what buddies see)' })),
+      el('div', { class: 'auth-field auth-row' },
+        el('input', { id: 'auth-pass', type: 'password', placeholder: 'Password (6+ chars)' }),
+        el('input', { id: 'auth-pass2', type: 'password', placeholder: 'Confirm password' })),
+      el('div', { class: 'megl-captcha', id: 'auth-captcha-wrap' },
+        el('canvas', { id: 'auth-captcha', width: '190', height: '58' }),
+        el('button', { class: 'megl-emoji', onclick: () => { authDrawCaptcha(); const c = $('#auth-cap'); if (c) c.value = ''; } }, '🔄'),
+        el('input', { id: 'auth-cap', maxlength: '5', placeholder: 'CODE', autocomplete: 'off', style: 'width:120px;letter-spacing:3px;text-transform:uppercase;font-weight:800' })),
+      msg,
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => authSignup() }, '🚀 Create account & play'),
+      el('p', { style: 'font-size:.78rem;color:var(--muted);margin:10px 0 0' },
+        'Emails and passwords are stored only on this device (hashed, never plain text). No spam, ever — there is nobody to send it.'));
+  } else if (authMode === 'verify') {
+    // verify the emailed 6-digit code
+    card.append(
+      el('div', { class: 'auth-field' },
+        el('div', { style: 'font-weight:800;font-size:.92rem' }, `Verify ${authVerifyEmail || currentEmail()}`),
+        el('p', { style: 'color:var(--muted);font-size:.82rem;margin:2px 0 8px' }, 'Enter the 6-digit code we emailed you to finish setting up your account.')),
+      el('div', { class: 'auth-field auth-row' },
+        el('input', { id: 'auth-verify-code', maxlength: '6', placeholder: '••••••', autocomplete: 'one-time-code', style: 'letter-spacing:8px;font-size:1.2rem;font-weight:800;text-align:center' }),
+        el('button', { class: 'megl-emoji', title: 'Resend code', onclick: () => authResendCode() }, '✉️')),
+      msg,
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => authVerifyCode() }, '✅ Verify email'),
+      el('button', { class: 'btn ghost', style: 'width:100%;margin-top:8px', onclick: () => authResendCode() }, 'Resend code'),
+      el('button', { class: 'btn ghost', style: 'width:100%;margin-top:8px', onclick: () => authSkipVerify() }, 'Continue without verifying (verify later in Settings)'),
+      el('button', { class: 'btn ghost', style: 'width:100%;margin-top:8px', onclick: () => authLogout() }, 'Use a different email'));
+  } else {
+    card.append(
+      el('div', { class: 'auth-field' }, email),
+      el('div', { class: 'auth-field' }, el('input', { id: 'auth-pass', type: 'password', placeholder: 'Password' })),
+      msg,
+      el('button', { class: 'btn gold big', style: 'width:100%', onclick: () => authLogin() }, '🔓 Sign in'));
+  }
+  wrap.append(card);
+  if (!authCaptchaCode || authMode === 'signup') setTimeout(authDrawCaptcha, 0);
+  return wrap;
+};
 let resetArmed = false;
 function doneCount() { return Object.values(S.mastery).filter(m => m.done).length; }
 function xmasActive() { return document.body.classList.contains('xmas'); }
@@ -641,10 +969,10 @@ VIEWS.settings = () => {
       } }, 'Save'))));
 
   wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
-    el('h3', { style: 'margin:0 0 6px' }, '⚙️ Progress backup'),
-    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Progress lives in this browser. Export it to move it to another device — school computer to home computer works too.'),
+    el('h3', { style: 'margin:0 0 6px' }, ' Move this account to another device'),
+    el('p', { style: 'color:var(--muted);font-size:.9rem;margin:4px 0 10px' }, 'Accounts live on this device. To play on a school computer AND home, export this account and import it on the other one. — school computer to home computer works too.'),
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
-      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export progress'),
+      el('button', { class: 'btn', onclick: backupExport }, '⬇️ Export this account'),
       el('label', { class: 'btn ghost', style: 'cursor:pointer' }, '⬆️ Import from file',
         el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: e => {
           const file = e.target.files && e.target.files[0];
@@ -654,8 +982,26 @@ VIEWS.settings = () => {
           reader.readAsText(file);
           e.target.value = '';
         } }))),
-    el('textarea', { id: 'backup-paste', placeholder: '…or paste a backup code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
-    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted code')));
+    el('textarea', { id: 'backup-paste', placeholder: '…or paste a account code here', style: 'margin-top:10px;width:100%;min-height:60px;padding:10px;border:1.5px solid var(--line-strong);border-radius:10px;font-size:.8rem;font-family:inherit' }),
+    el('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => backupImport($('#backup-paste').value) }, 'Import pasted account')));
+
+  wrap.append(el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin:0 0 6px' }, '👤 Account'),
+    (() => {
+      const acct = accountsDB()[currentEmail()] || {};
+      const verifyStatus = !mailEndpoint()
+        ? 'device account (no email verification configured)'
+        : acct.emailVerified ? '✅ email verified' : acct.skippedVerify ? '⚠️ email not verified yet' : '⚠️ email verification pending';
+      return el('p', { style: 'color:var(--muted);font-size:.9rem;margin:0 0 10px' },
+        AUTH_BYPASS ? 'Test mode — accounts disabled.' :
+        `Signed in as ${currentEmail()} · ${verifyStatus}`);
+    })(),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      !accountVerified() && mailEndpoint() && !AUTH_BYPASS ? el('button', { class: 'btn gold', onclick: () => { authVerifyEmail = currentEmail(); authMode = 'verify'; showView('auth'); } }, '✉️ Verify email now') : null,
+      el('button', { class: 'btn ghost', onclick: () => authLogout() }, '🔒 Sign out')),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px' },
+      el('input', { id: 'set-del-pass', type: 'password', placeholder: 'Password to confirm deletion', style: 'padding:10px 12px;border:1.5px solid var(--line-strong);border-radius:10px;font:inherit;width:240px' }),
+      el('button', { class: 'btn red', onclick: () => authDelete() }, '🗑️ Delete account'))));
 
   const achs = el('div', { class: 'card', style: 'margin-top:14px' },
     el('h3', { style: 'margin:0 0 10px' }, `🏆 Achievements — ${S.ach.length}/${Object.keys(ACHIEVEMENTS).length}`),
@@ -2961,11 +3307,23 @@ document.addEventListener('keydown', e => {
         el('button', { class: 'btn gold', onclick: () => location.reload() }, '🔄 Refresh'))));
     return;
   }
+  if (!AUTH_BYPASS) {
+    const sess = currentEmail();
+    if (sess) {
+      const db = accountsDB();
+      if (db[sess] && db[sess].state) S = Object.assign(defaultState(), db[sess].state);
+      else { try { localStorage.removeItem(SESSION_KEY); } catch {} }
+    }
+    document.body.classList.toggle('logged-out', !currentEmail());
+  }
   dataReady = true;
   touchDailyStreak();
   checkAchievements();
   spawnSnow();
-  if (location.hash && location.hash !== '#') applyHash();
+  if (!AUTH_BYPASS && !currentEmail()) {
+    document.body.classList.add('logged-out');
+    showView('auth');
+  } else if (location.hash && location.hash !== '#') applyHash();
   else showView('home');
 })();
 

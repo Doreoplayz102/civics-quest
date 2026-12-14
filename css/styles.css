@@ -527,6 +527,22 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.015em; }
 .weak-title { font-weight: 700; font-size: .9rem; }
 .boss-tile.stale { border-style: dashed; border-color: var(--gold-dark); color: var(--gold-dark); }
 
+/* ---------- account gate ---------- */
+body.logged-out .tabs, body.logged-out .hud, body.logged-out .xpbar-wrap { display: none; }
+.auth-wrap { max-width: 480px; margin: 4vh auto 0; }
+.auth-card { text-align: left; }
+.auth-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.auth-tab { flex: 1; padding: 10px; border: 1.5px solid var(--line-strong); background: transparent; border-radius: 10px; font-weight: 800; color: var(--muted); }
+.auth-tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+.auth-field { margin-bottom: 10px; }
+.auth-field input { width: 100%; padding: 11px 13px; border: 1.5px solid var(--line-strong); border-radius: 10px; font: inherit; background: var(--card); color: var(--ink); }
+.auth-field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(45,93,159,.15); }
+.auth-row { display: flex; gap: 8px; }
+.auth-row input { flex: 1; min-width: 0; }
+.auth-msg { font-weight: 700; font-size: .88rem; margin: 4px 0 8px; }
+.auth-msg.err { color: var(--red-dark); }
+.auth-msg.ok { color: var(--green-dark); }
+
 /* ---------- Christmas season (body.xmas) ---------- */
 #hud-xmas { display: none; }
 body.xmas #hud-xmas { display: inline-flex; background: linear-gradient(135deg, #2f7d4f, #b23a48); border-color: #fff3; }
